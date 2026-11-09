@@ -13,7 +13,7 @@ macro_rules! out {
     }};
 }
 
-const HELP: &str = "cf-unwrapper — 1C container and XML format engine\n\n  cf-unwrapper info|ls|tree <file> [--all]\n  cf-unwrapper cat|module <file> <entry>\n  cf-unwrapper search <file> <text>\n  cf-unwrapper verify <file>\n  cf-unwrapper unpack <file> <directory>\n  cf-unwrapper pack <directory> <file>\n  cf-unwrapper export <file> <directory> [selection] [--format 2.20|2.17]\n  cf-unwrapper export-forms <file> <directory> [selection]\n  cf-unwrapper import <directory|external.xml> <file>\n  cf-unwrapper new-epf <name> <file.epf>\n  cf-unwrapper xml-down <source> <destination> --format 2.20|2.17\n  cf-unwrapper xml-diff <ours> <reference> [N]\n  cf-unwrapper import-check <xml> <unpacked> [selection|-] [N]";
+const HELP: &str = "cf-unwrapper — 1C container and XML format engine\n\n  cf-unwrapper db-info <1Cv8.1CD>\n  cf-unwrapper info|ls|tree <file> [--all]\n  cf-unwrapper cat|module <file> <entry>\n  cf-unwrapper search <file> <text>\n  cf-unwrapper verify <file>\n  cf-unwrapper unpack <file> <directory>\n  cf-unwrapper pack <directory> <file>\n  cf-unwrapper export <file> <directory> [selection] [--format 2.20|2.17]\n  cf-unwrapper export-forms <file> <directory> [selection]\n  cf-unwrapper import <directory|external.xml> <file>\n  cf-unwrapper new-epf <name> <file.epf>\n  cf-unwrapper xml-down <source> <destination> --format 2.20|2.17\n  cf-unwrapper xml-diff <ours> <reference> [N]\n  cf-unwrapper import-check <xml> <unpacked> [selection|-] [N]";
 
 fn main() -> ExitCode {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         None
     };
     let r = match a.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["db-info", f] => db_info(f),
         ["info", f] => info(f),
         ["ls", f] => ls(f),
         ["tree", f] => tree(f, false),
@@ -97,6 +98,40 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn db_info(path: &str) -> Result<(), String> {
+    let db = cf_unwrapper::onecd::Database::open(Path::new(path))?;
+    out!(
+        "1CD {}: {} pages x {} bytes, locale {}",
+        db.header().version,
+        db.header().pages,
+        db.header().page_size,
+        db.locale
+    );
+    for table in &db.tables {
+        out!(
+            "{}: row {}, data {}, blob {}, index {}",
+            table.name,
+            table.row_size,
+            table.data_page,
+            table.blob_page,
+            table.index_page
+        );
+        for field in &table.fields {
+            out!(
+                "  {} {}({},{}) nullable={} @{}+{}",
+                field.name,
+                field.kind,
+                field.length,
+                field.precision,
+                field.nullable,
+                field.offset,
+                field.size
+            );
+        }
+    }
+    Ok(())
 }
 
 fn read(f: &str) -> Result<Vec<u8>, String> {

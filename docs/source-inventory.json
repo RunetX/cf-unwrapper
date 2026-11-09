@@ -788,6 +788,11 @@
       "path": "crates/cf-unwrapper/src/xml/indexes.rs",
       "origin": "Authored in cf-unwrapper, 2026-11-04; additional-index layout verified against platform XML; no production payload.",
       "sha256": "747d1b04f95eaabece68a698e1d8ade1429466d9f297b5d3884a33ba6dc956db"
+    },
+    {
+      "path": "crates/cf-unwrapper/src/onecd.rs",
+      "sha256": "b95a646c4e5cd2ec4540bd204f6b284fbc7fd7c6611ed9a80a2c9bb29a4c7e75",
+      "source": "Infactum/onec_dtools database_reader.py, 99c0b394f51fbd4225735ab37068c2dae00fdc00; MIT; Rust adaptation with new validation and brace parsing"
     }
   ],
   "test_fixtures": [

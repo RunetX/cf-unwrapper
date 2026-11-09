@@ -47,6 +47,8 @@ def audit():
     forbidden = {"platform", "bsl", "debugger", "highlight"}
     assert not forbidden.intersection(p.name for p in (LIB / "src").iterdir())
     assert (ROOT / "LICENSE").read_bytes() == (LIB / "LICENSE").read_bytes()
+    notice = (LIB / "licenses/onec_dtools-MIT.txt").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(notice).hexdigest() == "1be2d2ecf61bb105a4bd4eb3529eb4855bbba4987c8871aeebccc1d05fc454c6", "onec_dtools MIT notice changed"
     print(f"audit: {len(expected)} source/asset allowlist entries, includes and dependency boundary OK")
 
 if __name__ == "__main__":
