@@ -31,6 +31,10 @@ pub struct Names {
     no_posting: HashSet<String>,
     /// Периодические регистры сведений: у их списков SetDateInterval есть.
     periodic: HashSet<String>,
+    /// У независимого регистра сведений нет команды открытия по регистратору.
+    independent: HashSet<String>,
+    /// Общий реквизит → автоиспользование и явные настройки для отдельных объектов.
+    common_use: HashMap<String, (bool, HashMap<String, bool>)>,
     /// Регистр сведений → ведущие измерения по порядку (команды OpenByValue.<измерение>).
     masters: HashMap<String, Vec<String>>,
     /// Регистр сведений → все измерения в нижнем регистре: ключ записи, в списке своего запроса есть всегда.
@@ -610,6 +614,26 @@ impl Names {
             for it in &g.items {
                 let full = format!("{}.{}", g.class, it.header.name);
                 n.children(it, &full);
+                if g.class == "ExternalDataSource" {
+                    let mut add = |id, name| { n.types.insert(id, name); };
+                    super::common::index_types(cfg, it, &it.header.name, &mut add);
+                    // В MainTable хранится uuid таблицы, а не самого источника.
+                    for table in it.children.iter().filter(|c| c.kind == "Table") {
+                        let id = &table.header.id;
+                        let fields = table.children.iter().filter(|c| c.kind == "Field");
+                        let mut names: HashSet<String> = fields.clone().map(|c| c.header.name.to_lowercase()).collect();
+                        let type_name = format!("{}.{}", it.header.name, table.header.name);
+                        if let Some(node) = super::common::index_types(cfg, table, &type_name, &mut add) {
+                            if super::common::atom(&node, &[1, 16]) == "0" {
+                                names.insert("ref".into());
+                                names.insert("ссылка".into());
+                            }
+                        }
+                        n.fields.insert(id.clone(), names);
+                        n.cased.insert(id.clone(), fields.map(|c| (c.header.name.to_lowercase(), c.header.name.clone())).collect());
+                        n.objects.insert(format!("{full}.Table.{}", table.header.name).to_lowercase(), id.clone());
+                    }
+                }
                 let mut f = HashSet::new();
                 nested_names(it, &mut f);
                 n.fields.insert(it.header.id.clone(), f);
@@ -622,6 +646,17 @@ impl Names {
                 }
                 n.objects.insert(full.to_lowercase(), it.header.id.clone());
                 n.full.insert(it.header.id.clone(), full);
+                if g.class == "CommonAttribute" {
+                    if let Some(node) = cfg.entry_text(&it.header.id).and_then(|t| brace::parse(&t).ok()) {
+                        let auto = node.at(&[1, 6]).and_then(Node::atom) == Some("0");
+                        let content = node.at(&[1, 2]).map(Node::list).unwrap_or_default();
+                        let items = content.get(2..).unwrap_or_default().chunks_exact(2).filter_map(|c| {
+                            let use_it = match atom_at(&c[1], 1) { "1" => true, "2" => false, _ => return None };
+                            Some((c[0].atom()?.to_string(), use_it))
+                        });
+                        n.common_use.insert(it.header.id.clone(), (auto, items.collect()));
+                    }
+                }
                 if pos.is_empty() {
                     continue;
                 }
@@ -687,6 +722,9 @@ impl Names {
                     }
                 }
                 if g.class == "InformationRegister" {
+                    if node.at(&[1, 19]).and_then(Node::atom) == Some("0") {
+                        n.independent.insert(it.header.id.clone());
+                    }
                     // InformationRegisterPeriodicity n[1][18] (classes_regs): 0 — Nonperiodical.
                     if !matches!(node.get(1).and_then(|h| h.get(18)).and_then(Node::atom), Some("0") | None) {
                         n.periodic.insert(it.header.id.clone());
@@ -756,7 +794,7 @@ impl Names {
     fn path_names(&self, st: &Node) -> Option<Vec<String>> {
         let x = self.index.as_ref().filter(|_| !self.old_lists)?;
         let kv = st.list().get(2..).unwrap_or(&[]);
-        if !kv.chunks(2).any(|c| c[0].str() == Some("ManualQuery") && c.get(1).is_some_and(|v| atom_at(v, 1) == "1")) {
+        if !kv.chunks(2).any(|c| c[0].str() == Some("ManualQuery")) {
             return None;
         }
         let mut w = W { s: String::new(), depth: 0 };
@@ -802,6 +840,9 @@ impl Names {
                 let n = lname.trim_end_matches(|c: char| c.is_ascii_digit());
                 matches!(n.strip_suffix("dr").or_else(|| n.strip_suffix("cr")), Some("account" | "extdimension" | "extdimensiontype"))
             });
+        if let Some(fields) = root.filter(|_| !manual) {
+            return Some(!fields.iter().any(|n| n.to_lowercase() == lname));
+        }
         if manual {
             if self.query_broken(q) {
                 return Some(true);
@@ -1318,22 +1359,23 @@ pub fn form_xml(names: &Names, text: &str) -> Result<Option<Vec<u8>>, String> {
     let mut owners = HashMap::new();
     let mut prim = HashSet::new();
     let mut lists = HashMap::new();
+        let class_of = |t: Option<&Node>| {
+            t.and_then(|t| t.list().iter().find_map(|x| (x.get(0).and_then(Node::str) == Some("#")).then(|| atom_at(x, 1))))
+                // Определяемый тип из одного типа — класс этого типа (МастерНастройкиВнутреннегоЭДО: `Организация.Ref`).
+                .map(|g| names.defined.get(g).map_or(g, String::as_str))
+                .map(|g| match (platform_type(g), names.types.get(g)) {
+                    _ if g == DYNAMIC_LIST => "DynamicList".to_string(),
+                    (_, Some(t)) => type_class(t).to_string(),
+                    (Some(p), _) => p.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default()
+        };
     if let Some(a) = root.get(3) {
         for at in a.list().iter().skip(2).take(num_at(a, 1).max(0) as usize) {
             let id = at.get(1).map_or("", |i| atom_at(i, 0));
             let name = at.get(3).and_then(Node::str).unwrap_or("").to_string();
-            let class_of = |t: Option<&Node>| {
-                t.and_then(|t| t.list().iter().find_map(|x| (x.get(0).and_then(Node::str) == Some("#")).then(|| atom_at(x, 1))))
-                    // Определяемый тип из одного типа — класс этого типа (МастерНастройкиВнутреннегоЭДО: `Организация.Ref`).
-                    .map(|g| names.defined.get(g).map_or(g, String::as_str))
-                    .map(|g| match (platform_type(g), names.types.get(g)) {
-                        _ if g == DYNAMIC_LIST => "DynamicList".to_string(),
-                        (_, Some(t)) => type_class(t).to_string(),
-                        (Some(p), _) => p.to_string(),
-                        _ => String::new(),
-                    })
-                    .unwrap_or_default()
-            };
+
             let class = class_of(at.get(5));
             let tname = at
                 .get(5)
@@ -1413,7 +1455,7 @@ pub fn form_xml(names: &Names, text: &str) -> Result<Option<Vec<u8>>, String> {
             let Some(table) = e.get(1).and_then(|d| x.data_path(d)) else { continue };
             for c in e.list().iter().skip(3).take(num_at(e, 2).max(0) as usize) {
                 if let (Some(i), Some(n)) = (c.get(1).and_then(Node::atom), c.get(3).and_then(Node::str)) {
-                    x.xcols.insert((table.clone(), i.to_string()), n);
+                    x.xcols.insert((table.clone(), i.to_string()), (n, class_of(c.get(5))));
                 }
             }
         }
@@ -1456,7 +1498,7 @@ struct Form<'a> {
     /// id групп, декораций и кнопок: стандартных команд у них нет — ссылку платформа пишет `id:guid`.
     plain: HashSet<&'a str>,
     /// (путь таблицы без индексов строк, id колонки) → имя дополнительной колонки (`AdditionalColumns table=...`).
-    xcols: HashMap<(String, String), &'a str>,
+    xcols: HashMap<(String, String), (&'a str, String)>,
     /// (id реквизита, id колонки) → класс типа колонки (для стандартных полей колонки-ссылки).
     col_class: HashMap<(&'a str, &'a str), String>,
     /// id реквизита формы → объект метаданных его типа (`Document.Имя`): поле чужого объекта платформа не разрешает.
@@ -1776,7 +1818,8 @@ impl Form<'_> {
             // mngcore FUN_1802a8810: имя события записи регистрируется, только если его поддерживает расширение основного
             // реквизита (vtable+0x18 первого параметра; без реквизита — NULL); вызов обработчика есть только у объектов (basic).
             "c1bc0d3e-d35e-4207-a06b-ece68ed25314" | "390d5e4b-e732-4c88-8748-9e211a416984" | "047d4d09-961c-4bdc-8519-eef10674c35b"
-            | "213d1900-dcad-4616-9f20-3f077156a40f" => pick(object, main.is_none() || mt == "DataProcessorObject", g),
+            | "213d1900-dcad-4616-9f20-3f077156a40f" => pick(object, !object, g),
+            "1dd89674-8b50-4240-9899-e3426b79cb02" | "40925042-2517-455b-a600-d68282829334" | "d817bccf-504e-4133-a79a-dd16e3a4df73" => pick(report, !report, g),
             "7b15b3db-1cd0-4e1d-a74b-2c972c9e2226" | "87ce636e-9de6-4e42-9395-f0f189d08397" | "961ee7c6-0327-422b-adcb-97a90c46753d" => {
                 pick(report, main.is_none() || mt == "DataProcessorObject", g)
             }
@@ -1841,6 +1884,13 @@ impl Form<'_> {
         self.w.close("CommandInterface");
     }
 
+    fn associated_table(&self, p: &mut P, t: &str) {
+        if !t.is_empty() && t != "0" {
+            let name = self.items.get(t).map_or_else(|| format!("{t}:{ELEM}"), |s| s.to_string());
+            p.raw("AssociatedTableElementId", format!("\r\n{}<AssociatedTableElementId xsi:type=\"xs:string\">{}</AssociatedTableElementId>", "\t".repeat(p.depth), esc(&name)));
+        }
+    }
+
     /// Команды `{0,N,{ver,{id,409b9a53…},"имя",Title,ToolTip,Use,Shortcut,Picture,"действие",Representation,ModifiesSavedData,0,
     /// {ФО},?,AssociatedTableElementId,?,?,?,CurrentRowUse}...}`; старые версии короче.
     fn commands_xml(&mut self, n: &Node) {
@@ -1883,11 +1933,7 @@ impl Form<'_> {
             let l = c.list();
             let cur = if l.len() > 18 { num_at(c, 18) } else if l.len() > 13 { num_at(c, 13) } else { 2 };
             p.en("CurrentRowUse", &["Use", "DontUse"], cur, 2);
-            let t = atom_at(c, 14);
-            if !t.is_empty() && t != "0" {
-                let name = self.items.get(t).map_or_else(|| format!("{t}:{ELEM}"), |s| s.to_string());
-                p.raw("AssociatedTableElementId", format!("\r\n{}<AssociatedTableElementId xsi:type=\"xs:string\">{}</AssociatedTableElementId>", "\t".repeat(p.depth), esc(&name)));
-            }
+            self.associated_table(&mut p, atom_at(c, 14));
             // Поля 11, 15–17 и хвост длиннее 19 в БП почти всегда одинаковы; иное — меткой. Поле 16 = 2 в XML не попадает
             // (ВходящиеСообщенияСЭДОФСС.ФормаЗаписи: две команды, в эталоне без лишних свойств).
             for (i, def) in [(11, "0"), (15, "1"), (16, "0"), (17, "0")] {
@@ -2414,13 +2460,14 @@ fn dynamic_list(w: &mut W, names: &Names, kv: &[Node]) {
         }
     }
     if let Some(g) = get("MainTable").map(|t| atom_at(t, 2)).filter(|g| !g.is_empty() && *g != ZERO_GUID) {
-        let mut t = names.full.get(g).map_or_else(|| format!("\u{1}{g}"), String::clone);
+        let mut t = names.full.get(g).map_or_else(|| format!("1:{g}"), String::clone);
         // Виртуальная таблица — по MainTableCategory (сверка БП 3.0.171: 0 и 1 — сама таблица).
         let cat = val("MainTableCategory").and_then(Node::atom).unwrap_or("1");
         match (t.split('.').next().unwrap_or(""), cat) {
             (_, "0" | "1") => {}
             ("AccountingRegister", "3") => t += ".RecordsWithExtDimensions",
             ("AccountingRegister", "4") | ("AccumulationRegister", "3") => t += ".Balance",
+            ("AccumulationRegister", "4") => t += ".Turnovers",
             ("Task", "2") => t += ".TasksByExecutive",
             // basic.dll FUN_1801db9f0: у регистра сведений виртуальные 1 SliceFirst, 2 SliceLast; категория — на 1 больше
             ("InformationRegister", "2") => t += ".SliceFirst",
@@ -2594,6 +2641,7 @@ fn events_xml(w: &mut W, nodes: &[&Node], name_of: &dyn Fn(&str) -> Option<Strin
 /// GUID события формы → имя в XML (из сверки с выгрузкой платформы).
 fn form_event(g: &str) -> Option<&'static str> {
     Some(match g {
+        "b47699e1-b5d8-4c8a-91e9-183dec5820f5" => "ActivationProcessing",
         "047d4d09-961c-4bdc-8519-eef10674c35b" => "AfterWrite",
         "213d1900-dcad-4616-9f20-3f077156a40f" => "AfterWriteAtServer",
         "52dbb775-1631-4fd5-8c55-1615b5881dac" => "BeforeClose",
@@ -3176,6 +3224,8 @@ pub(crate) const FORM_STD_PICTURES: &[(&str, &str)] = &[
     ("003024ed-fa25-42ac-9f53-f5014e383801", "ExecuteTask"),
     ("fb7e9fb5-110b-41cb-adc6-753969ae1c81", "ExpandAll"),
     ("fad46a2b-2e56-47cc-b90c-3c2d4b061937", "ExternalDataSourceCube"),
+    ("32b63e58-c1fa-4f59-b874-bf4a077f816e", "ExternalDataSourceCubeDimensionTable"),
+    ("3a32aa35-c679-4c5b-91bd-72ae038e5bb4", "ExternalDataSource"),
     ("2954e819-f3fc-40de-9769-292efce9a355", "ExternalDataSourceFunction"),
     ("5b612c21-e223-4997-9e61-86f7a67ec945", "ExternalDataSourceTable"),
     ("b1406535-6cc2-4410-95ea-753556e8460f", "FilterByCurrentValue"),
@@ -3490,7 +3540,7 @@ impl Form<'_> {
                 events_xml(&mut w, &[sub.get(2).unwrap_or(&EMPTY)], &|g| item_event(g).map(String::from))?;
                 p.push("Events", w);
                 p.en("CurrentRowUse", &["Use", "DontUse"], s(3), 2);
-                consts(&mut p, &[(4, "0")]);
+                self.associated_table(&mut p, atom_at(sub, 4));
             }
             4 => {
                 p.picture("Picture", sub.get(1), nm);
@@ -3555,6 +3605,7 @@ impl Form<'_> {
                     p.color("HiddenStateTitleBackColor", sub.get(23), nm);
                 }
                 p.en("CurrentRowUse", &["", "DontUse"], s(25), 2);
+                self.associated_table(&mut p, atom_at(sub, 26));
                 // У старых версий (23 поля) группировка в 22, у новых она же продублирована в 27.
                 // Совсем старые (15 полей) — в 1 (ВыборПериода, ФормаСообщение: 1 Horizontal, 0 Vertical); версия 12
                 // (9 полей, форма версии 28 ЗУП ВидыОтправляемыхДокументов.ФормаГруппы) — тоже в 1, поля Behavior нет.
@@ -4285,6 +4336,7 @@ impl Form<'_> {
                 Some("CreateBasedOn") if !self.names.based_on.contains(g) => {}
                 // Справочник без владельцев команды «открыть по владельцу» не имеет.
                 Some("OpenByValue") if class == "Catalog" && !self.names.owned.contains(g) => {}
+                Some("OpenByRecorder") if self.names.independent.contains(g) => {}
                 Some(s) => return format!("{full}.StandardCommand.{s}"),
                 None if class == "InformationRegister" && num >= 3 => {
                     if let Some(d) = self.names.masters.get(g).and_then(|m| m.get(num as usize - 3)) {
@@ -4298,8 +4350,11 @@ impl Form<'_> {
         format!("{n}:{g}")
     }
 
-    /// У списка с основной таблицей `main` нет SetDateInterval: справочник или непериодический регистр сведений.
+    /// SetDateInterval отсутствует без основной таблицы, у справочников и непериодических регистров сведений.
     fn no_date_interval(&self, main: &str) -> bool {
+        if no_main(main) {
+            return true;
+        }
         match self.names.full.get(main).map_or("", |f| f.split('.').next().unwrap_or("")) {
             "Catalog" => true,
             "InformationRegister" => !self.names.periodic.contains(main),
@@ -4360,6 +4415,7 @@ impl Form<'_> {
                 let col = n.and_then(|n| self.cols.get(&(id, n)));
                 match (self.lists.get(id), col) {
                     (Some(_), Some(_)) if self.twin_extra(id, n.unwrap_or("")) => format!("~{s}"),
+                    (Some(st), _) if n == Some("10000000") => self.names.mark(st, "DefaultPicture", s, &self.ru_col(id), self.roots.get(id).map(Vec::as_slice)),
                     (Some(st), Some(c)) => self.names.mark(st, c, s, &self.ru_col(id), self.roots.get(id).map(Vec::as_slice)),
                     _ => s,
                 }
@@ -4434,7 +4490,11 @@ impl Form<'_> {
         let id = atom_at(first, 0);
         let missing = match atom_at(first, 1) {
             "" => !self.attrs.contains_key(id),
-            ELEM => !self.items.contains_key(id),
+            ELEM => !self.items.contains_key(id) || self.tables.get(id).is_some_and(|t| {
+                let a = atom_at(t.get(1).unwrap_or(&EMPTY), 0);
+                num_at(t, 0) == 1 && self.attrs.get(a).is_some_and(|v| matches!(v.1.as_str(), "v8:ValueTable" | "v8:ValueTree"))
+                    && parts.get(1).is_some_and(|p| p.get(1).is_none() && num_at(p, 0) > 0 && !self.cols.contains_key(&(a, atom_at(p, 0))))
+            }),
             _ => false,
         };
         let special = [ROW_INDEX, ADDED_COLUMN, REPORT_COMPOSER, ELEM];
@@ -4448,14 +4508,30 @@ impl Form<'_> {
             "" => atom_at(p, 0).to_string(),
             g => format!("{}:{g}", atom_at(p, 0)),
         };
-        (missing || unknown || foreign).then(|| parts.iter().map(raw).collect::<Vec<_>>().join("/"))
+        let unavailable = parts.get(1).is_some_and(|p| p.get(1).is_none() && self.unavailable_std(id, num_at(p, 0)));
+        (missing || unknown || foreign || unavailable).then(|| parts.iter().map(raw).collect::<Vec<_>>().join("/"))
     }
 
     /// Реквизит метаданных `g` не из объекта типа реквизита формы `attr` (ссылка осталась от копирования формы).
     fn foreign(&self, attr: &str, g: &str) -> bool {
         match (self.owners.get(attr), self.names.full.get(g)) {
-            // Общий реквизит входит в состав многих объектов.
-            (Some(o), Some(f)) => !f.starts_with(&format!("{o}.")) && !f.starts_with("CommonAttribute."),
+            (Some(o), Some(f)) if f.starts_with("CommonAttribute.") => {
+                let Some((auto, content)) = self.names.common_use.get(g) else { return false };
+                let Some(owner) = self.names.objects.get(&o.to_lowercase()) else { return false };
+                !content.get(owner).copied().unwrap_or(*auto)
+            }
+            (Some(o), Some(f)) => !f.starts_with(&format!("{o}.")),
+            _ => false,
+        }
+    }
+
+    fn unavailable_std(&self, attr: &str, code: i64) -> bool {
+        let Some(owner) = self.owners.get(attr) else { return false };
+        let Some(id) = self.names.objects.get(&owner.to_lowercase()) else { return false };
+        let Some((class, _)) = owner.split_once('.') else { return false };
+        match std_field(class, code) {
+            Some("Parent") => self.names.flat.contains(id),
+            Some("IsFolder") => self.names.no_folders.contains(id),
             _ => false,
         }
     }
@@ -4500,7 +4576,10 @@ impl Form<'_> {
                 // Дополнительная колонка: номер — id колонки, таблица — путь до нее (без индексов) или предыдущая ТЧ.
                 let table: String = out.split('[').enumerate().map(|(i, s)| if i == 0 { s } else { s.split_once(']').map_or(s, |x| x.1) }).collect();
                 let c = match self.xcols.get(&(table, atom_at(p, 0).to_string())) {
-                    Some(c) => *c,
+                    Some((c, ty)) => {
+                        class = ty;
+                        *c
+                    }
                     None => self.cols.get(&(prev, atom_at(p, 0))).copied()?,
                 };
                 // дальше — реквизиты типа колонки, не табличной части (`Объект.Наработки.ОбъектФормы.ИнвентарныйНомер`)
@@ -4550,6 +4629,9 @@ impl Form<'_> {
                 prev = g;
                 self.names.short(g)?
             } else if let Some(s) = std_field(class, code) {
+                if out == root && self.unavailable_std(attr, code) {
+                    return None;
+                }
                 // ведущие, вытесняющие, базовые виды расчета — таблицы с колонкой CalculationType
                 if class == "ChartOfCalculationTypes" && [-10, -20, -30].contains(&code) {
                     class = "CalculationTypes";
@@ -4866,7 +4948,7 @@ fn std_item_command(g: &str) -> Option<&'static str> {
         "9d8a3915-de52-4227-91cd-2fce22e09972" => "Picture",
         "a97ea34e-7af2-412c-aa9d-b3393b1914ac" => "Picture",
         "e3dd8850-fc3c-41b1-bbb3-7c66af082608" => "Post",
-        "4ca32834-6f9f-4dfb-89ce-6db36931c89b" => "Preview",
+        "4ca32834-6f9f-4dfb-89ce-6db36931c89b" | "2c75e90f-36f0-48c8-913d-0d92afdb4b93" => "Preview",
         "5aa38159-2001-42ae-8451-f8cabe0762c3" => "Preview",
         "1d13f9a3-402a-46cb-9c68-1709356840f2" => "Preview",
         "a8483976-8b13-416a-9680-133b306dc6b0" => "Print",
@@ -4954,7 +5036,8 @@ const COMMAND_GROUPS: &[(&[&str], &[&str])] = &[
         &["3328a951-c3c8-4f22-b99e-814f7cea6b82", "8b81add7-25af-4df7-a69c-144e3e3e4c8e", "d82e191e-f052-40ee-8691-00cac5b34629"],
         &["CreateInitialImage", "ReadChanges", "WriteChanges"],
     ),
-    (&["48e12019-0fd6-46eb-aab6-2acba716a623", "fc120c02-7f39-469b-b357-b2dd8d4b0765"], &["AddAutoOrderItem", "Expand"]),
+    (&["48e12019-0fd6-46eb-aab6-2acba716a623"], &["AddAutoOrderItem"]),
+    (&["fc120c02-7f39-469b-b357-b2dd8d4b0765"], &["Expand"]),
     // Команды табличного документа: исключаются только всем набором (19 и еще 13 — у полей с полным набором).
     (
         &["0e8c7cb4-f146-4208-af36-b3f8c7d71b66", "14bd1c58-da9d-41db-a515-75f8b39fdc52", "4402cb7a-f68e-44cd-9478-52a695b18a25", "49a22a23-d2cf-4f84-97ae-66f94f863145", "5ccf1fce-3fab-4fb6-ac04-a9b2cf689cee", "60abcc40-dc62-4d03-833b-7b8ab8232d2c", "69333d9f-28d1-446b-bd9a-cf8f85cf1704", "719daaab-c2d0-473d-b373-faf18ebe7d9d", "7e79f8d3-6cab-49d5-aac0-43f5056ed958", "7f3f496d-506c-4239-98fb-58e1ea6ba54a", "80a0b41c-24df-40e4-8269-683fb557214d", "9f71febd-8c22-4471-8410-31f455bb3c57", "b383fa5a-2324-4e7e-a166-aabb5d64aea3", "c50fd6b2-51a1-47e0-8cd3-84b16823287c", "ee0aab77-fd5f-4594-9c5e-e989a953642f", "f2b6b156-d929-4be2-af5b-9c9b792524bb", "f5773ab5-4036-49ca-8286-7a4ea2c354d7", "f9395bfa-9301-4cec-8c1e-e2b62fb3abd6", "fd523437-4160-4a52-a70b-9166c7eebcf0"],
@@ -5052,7 +5135,7 @@ fn item_event(g: &str) -> Option<&'static str> {
         "14256303-d2b7-4a58-bfab-e77493d10a59" => "EditTextChange",
         "e6e68c5f-dc83-43c1-b6ca-438be00b77c1" => "MultipleValueOpening",
         "ce67decf-16b8-4d61-b347-4e6a063580dc" => "NewWriteProcessing",
-        "2042ec93-3108-4190-b767-ec6c10dd9ff4" => "OnActivate",
+        "2042ec93-3108-4190-b767-ec6c10dd9ff4" | "be7d3bef-f900-44da-a5e9-88da3c0a9a8a" => "OnActivate",
         "f228b12f-d892-4925-b338-695617357b32" => "OnActivateCell",
         "3793cac5-9f9a-4b7c-adda-386e5cccf794" => "OnActivateDate",
         "6e973761-8683-47fa-a609-4e230950294d" => "OnActivateField",
@@ -5295,7 +5378,8 @@ impl Form<'_> {
             }
         }
         // Словарь динамического списка без ключа 20 — значение по умолчанию.
-        if keys.contains(&"5") && !keys.contains(&"20") {
+        let missing_attr = it.n(11).filter(|p| num_at(p, 0) == 1).and_then(|p| p.get(1)).is_some_and(|a| !self.attrs.contains_key(atom_at(a, 0)));
+        if !missing_attr && keys.contains(&"5") && !keys.contains(&"20") {
             p.leaf("AllowGettingCurrentRowURL", "true");
         }
         let mut k = 55 + 2 * nd;
@@ -5430,7 +5514,9 @@ impl Form<'_> {
         // платформа пишет GUID (OnGetDataAtServer у таблицы значений — БП 3.0.107 УчетнаяЗапись).
         let attr = it.n(11).and_then(|d| d.get(1)).map_or("", |f| atom_at(f, 0));
         let dl = self.attrs.get(attr).is_some_and(|a| a.1 == "DynamicList");
+        let detached = it.n(11).and_then(|d| self.item_path(d)).is_some_and(|p| p.starts_with('~')) || self.prim.contains(attr);
         events_xml(&mut w, &[ev], &|g| match g {
+            _ if detached => Some(g.to_string()),
             "c41e7b98-098c-433e-8ac3-56ec2a2c49e2" | "e91128e6-621d-4dc8-b12e-bd65aeb37e2d" | "97365900-eadf-4dfd-a9aa-fbb9ecabd079" if !dl => Some(g.to_string()),
             _ => item_event(g).map(String::from),
         })?;
@@ -5635,6 +5721,14 @@ fn value(v: &Node, names: &Names) -> Option<(String, String)> {
             ("xs:dateTime".into(), format!("{}-{}-{}T{}:{}:{}", &d[0..4], &d[4..6], &d[6..8], &d[8..10], &d[10..12], &d[12..14]))
         }
         // Вид счета: 0 Active, 1 Passive, 2 ActivePassive (Хозрасчетный.ФормаСчета).
+        "#" if atom_at(v, 1) == "b1b064f3-ae38-49bf-8c6d-390c65fd94af" => {
+            let value = match atom_at(v, 2) {
+                "0" => "Equal",
+                "11" => "InList",
+                _ => return None,
+            };
+            ("ent:ComparisonType".into(), value.into())
+        }
         "#" if atom_at(v, 1) == "872f7198-7083-4e3e-b57e-a2a9802c769e" => {
             ("ent:AccountType".into(), ["Active", "Passive", "ActivePassive"].get(atom_at(v, 2).parse::<usize>().ok()?)?.to_string())
         }
@@ -5967,7 +6061,8 @@ impl Form<'_> {
                 p.en("AutoShowOpenButtonMode", &["", "Always", "FilledOnly"], s(56), 0);
                 p.en("AutoCorrectionOnTextInput", &["", "", "DontUse"], s(57), 0);
                 p.en("SpellCheckingOnTextInput", &["", "", "DontUse"], s(58), 0);
-                p.en("SpecialTextInputMode", &["", "", "", "", "Email", "PhoneNumber", "Digits"], s(60), 0);
+                p.en("AutoCapitalizationOnTextInput", &["Auto", "None"], s(59), 0);
+                p.en("SpecialTextInputMode", &["Auto", "None", "DigitsAndPunctuation", "URL", "Email", "PhoneNumber", "Digits"], s(60), 0);
                 // SpecialTextInputMode supplies the effective autofill hint. Slot 61
                 // is OnScreenKeyboardReturnKeyText, a different enumeration.
                 p.en("AutofillHint",AUTOFILL_HINT,if s(63)==0 {match s(60) {4=>16,5=>17,_=>0}} else {s(63)},0);
@@ -6015,6 +6110,7 @@ impl Form<'_> {
                 p.num_nz("ColumnsCount", sa(2));
                 p.color("TextColor", sn(3), nm);
                 p.font("Font", sn(4), nm);
+                p.color("BorderColor", sn(5), nm);
                 p.num_nz("ItemHeight", sa(6));
                 p.leaf("RadioButtonType", ["Auto", "RadioButtons", "Tumbler"].get(s(7) as usize).copied().unwrap_or("\u{1}"));
                 p.num_nz("ItemTitleHeight", sa(9));
@@ -6102,32 +6198,29 @@ impl Form<'_> {
                 p.num_nz("MaxHeight", sa(k + 4));
             }
             8 => {
-                // Календарь: {6,Width,Height,?,?,?,ShowCurrentDate,?,даты,шрифт,цвет,?,?,события,ShowMonthsPanel,
-                // WidthInMonths,HeightInMonths,...}; значения по умолчанию — из сверки (8 полей БП).
+                // Календарь версии 6. Растяжение задаётся отдельно от ограничений размера.
                 p.num_def("Width", sa(1), "16");
+                p.flag_if("AutoMaxWidth", s(19) == 0, "false");
+                p.num_nz("MaxWidth", sa(20));
                 p.num_def("Height", sa(2), "9");
-                // Поле 5 — SelectionMode: 2 Interval (ПериодКомандировки), прочие не встречались.
+                p.flag_if("AutoMaxHeight", s(22) == 0, "false");
+                p.num_nz("MaxHeight", sa(23));
+                p.flag_if("HorizontalStretch", s(3) == 0, "false");
+                p.flag_if("VerticalStretch", s(4) == 0, "false");
                 match s(5) {
                     0 => {}
                     2 => p.leaf("SelectionMode", "Interval"),
                     _ => p.leaf("\u{1}поле", &unk("", sub)),
                 }
                 p.flag_if("ShowCurrentDate", s(6) == 0, "false");
+                p.font("Font", sn(10), nm);
+                p.color("BorderColor", sn(11), nm);
+                p.border(sn(18), 1);
                 evs.extend(sn(14));
                 p.flag_if("ShowMonthsPanel", s(15) == 1, "true");
                 p.num_def("WidthInMonths", sa(16), "1");
                 p.num_def("HeightInMonths", sa(17), "1");
-                // Поля 3 и 19 встречались только оба 0 (КалендарьБухгалтера): AutoMaxWidth и HorizontalStretch false — какое
-                // какое, не установлено; поодиночке и вместе со своими свойствами календаря (порядок не сверен) — отказ.
-                match (s(3), s(19)) {
-                    (1, 1) => {}
-                    (0, 0) if s(5) == 0 && s(6) != 0 && s(15) != 1 && sa(16) == "1" && sa(17) == "1" => {
-                        p.leaf("AutoMaxWidth", "false");
-                        p.leaf("HorizontalStretch", "false");
-                    }
-                    _ => p.leaf("\u{1}поле", &unk("", sub)),
-                }
-                p.unk_at(sub, &[(4, "1"), (7, "1"), (8, "00010101000000"), (9, "00010101000000"), (10, "{7,3,0,1,100}"), (11, "{3,4,{0}}"), (12, "0"), (13, "0"), (20, "0"), (21, "0"), (22, "1"), (23, "0")]);
+                p.unk_at(sub, &[(7, "1"), (8, "00010101000000"), (9, "00010101000000"), (12, "0"), (13, "0"), (21, "0")]);
             }
             9 => {
                 // Полоса индикатора (mngcore запись FUN_180310e40, Form.xml mngbase FUN_18071a450): {4,Width 32,Height 1,
@@ -6167,14 +6260,13 @@ impl Form<'_> {
                 p.num_def("MinValue", sa(5), "0");
                 p.num_def("MaxValue", sa(6), "100");
                 p.num_def("Step", sa(7), "1");
-                if s(8) != 0 {
-                    p.leaf("\u{1}поле", &format!("Orientation {}", s(8)));
-                }
+                p.en("Orientation", &["Horizontal", "Vertical"], s(8), 0);
                 p.num_def("LargeStep", sa(9), "10");
                 p.num_def("MarkingStep", sa(10), "5");
                 match s(11) {
                     2 => {}
                     1 => p.leaf("MarkingAppearance", "TopLeft"),
+                    3 => p.leaf("MarkingAppearance", "BothSides"),
                     v => p.leaf("\u{1}поле", &format!("MarkingAppearance {v}")),
                 }
                 p.color("BorderColor", sn(12), nm);
@@ -6239,6 +6331,7 @@ impl Form<'_> {
                 }
                 match it.n(k + 6).filter(|_| it.num(k + 5) == 1) {
                     Some(t) => p.raw("Table", self.table(&It::new(t, 4), depth + 1)?),
+                    None if it.a(k + 5) == "0" => {}
                     None => p.leaf("\u{1}поле", "таблица диаграммы Ганта"),
                 }
             }
@@ -6497,9 +6590,11 @@ fn shortcut(n: &Node) -> Option<String> {
         // ERP 2.5.22: Backspace и цифровой блок
         8 => "BackSpace".into(),
         96..=105 => format!("Num {}", key - 96),
+        106 => "Num *".into(),
         107 => "Num +".into(),
         109 => "Num -".into(),
         110 => "Num .".into(),
+        111 => "Num /".into(),
         _ => format!("\u{1}{key}"),
     };
     Some(s)
@@ -6818,6 +6913,32 @@ mod tests {
         let (mut paths, mut nodes, mut plain) = (HashMap::new(), HashMap::new(), HashSet::new());
         collect_tables(&f, &mut paths, &mut nodes, &mut plain);
         assert!(plain.contains("5") && !plain.contains("4") && !plain.contains("7"), "{plain:?}");
+    }
+
+    #[test]
+    fn references_require_available_fields_and_recorder() {
+        let owner = "11111111-1111-1111-1111-111111111111";
+        let attr = "22222222-2222-2222-2222-222222222222";
+        let register = "33333333-3333-3333-3333-333333333333";
+        let mut names = Names::default();
+        names.objects.insert("catalog.test".into(), owner.into());
+        names.full.insert(attr.into(), "CommonAttribute.Zone".into());
+        names.full.insert(register.into(), "InformationRegister.History".into());
+        let resolve = |names: &Names| {
+            let mut f = Form { names, w: W { s: String::new(), depth: 0 }, items: HashMap::new(), commands: HashMap::new(), attrs: HashMap::new(), cols: HashMap::new(), lists: HashMap::new(), roots: HashMap::new(), tables: HashMap::new(), excluded: HashSet::new(), scopes: [true; 7], table_nodes: HashMap::new(), plain: HashSet::new(), xcols: HashMap::new(), col_class: HashMap::new(), owners: HashMap::new(), prim: HashSet::new(), extent: HashMap::new(), generated: Vec::new(), zero_items: Vec::new(), v59_flags: HashMap::new() };
+            f.attrs.insert("1", ("Data".into(), "Catalog".into(), String::new()));
+            f.owners.insert("1", "Catalog.Test".into());
+            let path = |s| f.data_path(&brace::parse(s).unwrap()).unwrap();
+            (path(&format!("{{2,{{1}},{{0,{attr}}}}}")), path("{2,{1},{-4}}"), f.command(&brace::parse(&format!("{{2,{register}}}")).unwrap()))
+        };
+        names.flat.insert(owner.into());
+        names.independent.insert(register.into());
+        names.common_use.insert(attr.into(), (false, HashMap::new()));
+        assert_eq!(resolve(&names), (format!("1/0:{attr}"), "1/-4".into(), format!("2:{register}")));
+        names.flat.clear();
+        names.independent.clear();
+        names.common_use.get_mut(attr).unwrap().1.insert(owner.into(), true);
+        assert_eq!(resolve(&names), ("Data.Zone".into(), "Data.Parent".into(), "InformationRegister.History.StandardCommand.OpenByRecorder".into()));
     }
 
     #[test]

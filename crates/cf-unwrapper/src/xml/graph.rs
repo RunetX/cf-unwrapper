@@ -1,5 +1,5 @@
 //! Графическая схема (`Ext/Template.xml` с корнем `<GraphicalSchema>`) из скобочной записи макета.
-//! Элементы — декорации и линии (обратное imp/flowchart.rs), таблицы значений — scheme.dll; не встреченные значения
+//! Элементы — декорации, действия и линии (обратное imp/flowchart.rs), таблицы значений — scheme.dll; не встреченные значения
 //! пишутся как `?<сырое>` — файл тогда заведомо не совпадет, и это видно в xml-diff. Подробности — docs/research/xml-dcs.md.
 
 use crate::brace::Node;
@@ -27,7 +27,13 @@ pub fn schema(n: &Node) -> Option<Vec<u8>> {
     }
     let items: Vec<(&str, &Node)> = (0..count).map(|j| (atom(l.get(3 + 2 * j)), &l[4 + 2 * j])).collect();
     // id элемента → имя: на них ссылаются линии
-    let names: HashMap<&str, &str> = items.iter().filter_map(|(_, it)| Some((atom(it.get(0)?.get(1)), it.get(0)?.get(3)?.str()?))).collect();
+    let names: HashMap<&str, &str> = items
+        .iter()
+        .filter_map(|(kind, it)| {
+            let h = if *kind == "5" { it.get(0)?.get(0)? } else { it.get(0)? };
+            Some((atom(h.get(1)), h.get(3)?.str()?))
+        })
+        .collect();
     let mut out = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n");
     out += ROOT;
     out += "\r\n";
@@ -37,6 +43,7 @@ pub fn schema(n: &Node) -> Option<Vec<u8>> {
         match kind {
             "0" => decoration(it, &mut out)?,
             "1" => connector(it, &names, &mut out)?,
+            "5" => activity(it, &mut out)?,
             _ => return None,
         }
     }
@@ -180,7 +187,7 @@ pub(crate) fn font(n: &Node) -> String {
 /// Общее начало свойств декорации и линии (обратное imp/flowchart.rs `common`): заголовок
 /// `{4,<id>,{заголовок},"Имя",<порядок обхода>}` и оформление
 /// `{7,<фон>,<линия>,<текст>,<шрифт>,<подсказка>,<гор.>,<верт.>,<картинка>,<Z>,<гиперссылка>,<прозрачность>,<группа?>,0}`.
-fn common(tag: &str, hdr: &Node, s: &[Node], out: &mut String) -> Option<()> {
+fn common(tag: &str, hdr: &Node, uuid: Option<&str>, s: &[Node], out: &mut String) -> Option<()> {
     if atom(hdr.get(0)) != "4" {
         return None;
     }
@@ -189,7 +196,8 @@ fn common(tag: &str, hdr: &Node, s: &[Node], out: &mut String) -> Option<()> {
     // номер группы во всех схемах 0, его место в записи не установлено (загрузка другой номер тоже отвергает)
     let group = if v(12) == "0" && s.get(13).is_none_or(|x| x.atom() == Some("0")) { "0".to_string() } else { format!("\u{1}{}", v(12)) };
     let b = |x: &str| pick(x, &[("0", "false"), ("1", "true")]);
-    *out += &format!("\t\t<{tag} id=\"{id}\">\r\n\t\t\t<Properties>\r\n\t\t\t\t<Name>{}</Name>\r\n", esc(name));
+    let uuid = uuid.map(|g| format!(" uuid=\"{}\"", esc_attr(g))).unwrap_or_default();
+    *out += &format!("\t\t<{tag} id=\"{id}\"{uuid}>\r\n\t\t\t<Properties>\r\n\t\t\t\t<Name>{}</Name>\r\n", esc(name));
     ml("Title", hdr.get(2)?, out);
     ml("ToolTip", s.get(5)?, out);
     *out += &format!("\t\t\t\t<TabOrder>{tab}</TabOrder>\r\n");
@@ -230,10 +238,24 @@ fn decoration(it: &Node, out: &mut String) -> Option<()> {
     let t = |i: usize| atom(p.get(i));
     // после картинки — повтор прозрачности оформления (так во всех схемах)
     let ok = t(1) == "6" && p.len() == 12 && atom(s.get(11)) == t(8);
-    common("Decoration", it.get(0)?, s, out)?;
+    common("Decoration", it.get(0)?, None, s, out)?;
     *out += &format!("\t\t\t\t<Location top=\"{}\" left=\"{}\" bottom=\"{}\" right=\"{}\"/>\r\n", t(3), t(2), t(5), t(4));
+    picture(p.get(7)?, t(6), out)?;
+    // GraphicalSchemaShapes: scheme.dll FUN_180017360
+    const SHAPES: &[(&str, &str)] = &[("0", "None"), ("1", "File"), ("2", "Folder"), ("3", "RightArrow"), ("4", "LeftArrow"), ("5", "UpArrow"), ("6", "DownArrow"), ("7", "LeftRightArrow"), ("8", "UpDownArrow"), ("9", "VerticalBrackets"), ("10", "Document"), ("11", "Block"), ("12", "HorizontalBrackets"), ("13", "Ellipse")];
+    let shape = if ok { pick(t(9), SHAPES) } else { format!("\u{1}{}", raw(Some(it))) };
+    *out += &format!("\t\t\t\t<Shape>{shape}</Shape>\r\n\t\t\t\t<FlipMode>{}</FlipMode>\r\n\t\t\t\t<Angle xsi:type=\"xs:decimal\">{}</Angle>\r\n", t(10), t(11));
+    *out += "\t\t\t</Properties>\r\n\t\t</Decoration>\r\n";
+    Some(())
+}
+
+pub(super) fn std_pictures() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    super::ui::STD_PICTURES.iter().chain(super::form::FORM_STD_PICTURES).chain(super::imp::form::platform::STD_PICTURES)
+}
+
+fn picture(node: &Node, size: &str, out: &mut String) -> Option<()> {
     // Картинка `{<версия>,<?>,{0},"",-1,-1,<прозрачность>,{{#base64:...}},...}` или без данных.
-    let pic = p.get(7)?.list();
+    let pic = node.list();
     match pic.get(7).and_then(|x| x.get(0)).and_then(|x| x.get(0)).and_then(Node::atom).and_then(|a| a.strip_prefix("#base64:")) {
         Some(b64) => {
             let data = super::base64(b64).ok()?;
@@ -241,15 +263,64 @@ fn decoration(it: &Node, out: &mut String) -> Option<()> {
             let lt = pick(atom(pic.get(6)), &[("0", "false")]);
             *out += &format!("\t\t\t\t<Picture>\r\n\t\t\t\t\t<Abs xmlns=\"http://v8.1c.ru/8.3/xcf/readable\">Picture.{ext}</Abs>\r\n\t\t\t\t\t<LoadTransparent xmlns=\"http://v8.1c.ru/8.3/xcf/readable\">{lt}</LoadTransparent>\r\n\t\t\t\t</Picture>\r\n");
         }
+        None if atom(pic.get(1)) == "1" => {
+            let r = pic.get(2)?.list();
+            let key = r.last()?.atom()?;
+            let (_, name) = std_pictures().find(|(g, _)| *g == key)?;
+            let lt = pick(atom(pic.get(6)), &[("0", "false"), ("1", "true")]);
+            *out += &format!("\t\t\t\t<Picture>\r\n\t\t\t\t\t<Ref xmlns=\"http://v8.1c.ru/8.3/xcf/readable\">StdPicture.{name}</Ref>\r\n\t\t\t\t\t<LoadTransparent xmlns=\"http://v8.1c.ru/8.3/xcf/readable\">{lt}</LoadTransparent>\r\n\t\t\t\t</Picture>\r\n");
+        }
         None if atom(pic.get(6)) == "1" => *out += "\t\t\t\t<Picture/>\r\n",
-        None => *out += &format!("\t\t\t\t<Picture>\u{1}{}</Picture>\r\n", esc(&raw(p.get(7)))),
+        None => *out += &format!("\t\t\t\t<Picture>\u{1}{}</Picture>\r\n", esc(&raw(Some(node)))),
     }
-    *out += &format!("\t\t\t\t<PictureSize>{}</PictureSize>\r\n", pick(t(6), &[("0", "RealSize"), ("2", "Proportionally"), ("4", "AutoSize")]));
-    // GraphicalSchemaShapes: scheme.dll FUN_180017360
-    const SHAPES: &[(&str, &str)] = &[("0", "None"), ("1", "File"), ("2", "Folder"), ("3", "RightArrow"), ("4", "LeftArrow"), ("5", "UpArrow"), ("6", "DownArrow"), ("7", "LeftRightArrow"), ("8", "UpDownArrow"), ("9", "VerticalBrackets"), ("10", "Document"), ("11", "Block"), ("12", "HorizontalBrackets"), ("13", "Ellipse")];
-    let shape = if ok { pick(t(9), SHAPES) } else { format!("\u{1}{}", raw(Some(it))) };
-    *out += &format!("\t\t\t\t<Shape>{shape}</Shape>\r\n\t\t\t\t<FlipMode>{}</FlipMode>\r\n\t\t\t\t<Angle xsi:type=\"xs:decimal\">{}</Angle>\r\n", t(10), t(11));
-    *out += "\t\t\t</Properties>\r\n\t\t</Decoration>\r\n";
+    *out += &format!("\t\t\t\t<PictureSize>{}</PictureSize>\r\n", pick(size, &[("0", "RealSize"), ("2", "Proportionally"), ("4", "AutoSize")]));
+    Some(())
+}
+
+fn line(tag: &str, node: &Node, out: &mut String) {
+    // ConnectorLineType: scheme.dll FUN_180016f00
+    let ln = node.list();
+    let lv = |k: usize| atom(ln.get(k));
+    let style = if ln.len() == 8 && lv(1) == "0" && raw(ln.get(2)) == "{0}" && lv(6) == LINE_KIND && lv(7) == "0" {
+        pick(lv(3), &[("0", "None"), ("1", "Solid"), ("2", "Dashed"), ("3", "Dotted"), ("4", "DashDotted"), ("5", "DashDottedDotted")])
+    } else {
+        format!("\u{1}{}", raw(Some(node)))
+    };
+    let b = |x: &str| pick(x, &[("0", "false"), ("1", "true")]);
+    *out += &format!("\t\t\t\t<{tag} width=\"{}\" gap=\"{}\">\r\n\t\t\t\t\t<v8ui:style xsi:type=\"sch:ConnectorLineType\">{style}</v8ui:style>\r\n\t\t\t\t</{tag}>\r\n", lv(4), b(lv(5)));
+}
+
+/// Действие в обычной схеме, без привязки к реквизитам адресации задачи.
+fn activity(it: &Node, out: &mut String) -> Option<()> {
+    let h = it.get(0)?;
+    let wrap = it.get(2)?.get(0)?;
+    let p = wrap.get(0)?.list();
+    if atom(h.get(1)) != "4" || atom(it.get(1)) != "8" || atom(p.get(1)) != "5" || raw(it.get(6)) != "{0}" {
+        return None;
+    }
+    common("Activity", h.get(0)?, Some(h.get(2)?.atom()?), p.first()?.list(), out)?;
+    let t = |i: usize| atom(p.get(i));
+    *out += &format!("\t\t\t\t<Location top=\"{}\" left=\"{}\" bottom=\"{}\" right=\"{}\"/>\r\n", t(3), t(2), t(5), t(4));
+    let n = t(6).parse::<usize>().ok()?;
+    if n > p.len() || p.len() != 10 + n * 2 {
+        return None;
+    }
+    let i = 7 + n * 2;
+    line("Border", p.get(i + 2)?, out);
+    picture(p.get(i + 1)?, t(i), out)?;
+    for (tag, k) in [("TaskDescription", 7), ("Explanation", 3)] {
+        let v = it.get(k)?.str()?;
+        if v.is_empty() {
+            *out += &format!("\t\t\t\t<{tag}/>\r\n");
+        } else {
+            *out += &format!("\t\t\t\t<{tag}>{}</{tag}>\r\n", esc(v));
+        }
+    }
+    let group = pick(atom(it.get(4)), &[("0", "false"), ("1", "true")]);
+    *out += &format!("\t\t\t\t<Group>{group}</Group>\r\n\t\t\t\t<AddressingAttributes/>\r\n\t\t\t</Properties>\r\n");
+    let names = ["InteractiveActivationProcessing", "BeforeCreateTasks", "OnCreateTask", "OnExecute", "CheckExecutionProcessing", "BeforeExecute", "BeforeExecuteInteractively"];
+    super::flowchart::events(it.get(5)?, &names, out).ok()?;
+    *out += "\t\t</Activity>\r\n";
     Some(())
 }
 
@@ -265,7 +336,7 @@ fn connector(it: &Node, names: &HashMap<&str, &str>, out: &mut String) -> Option
     if atom(it.get(1)) != "3" || t(1) != "6" || atom(it.get(3)) != "0" || p.len() != i + 7 + 5 * nm {
         return None;
     }
-    common("ConnectionLine", it.get(0)?, p.first()?.list(), out)?;
+    common("ConnectionLine", it.get(0)?, None, p.first()?.list(), out)?;
     *out += "\t\t\t\t<PivotPoints>\r\n";
     for j in 0..np {
         *out += &format!("\t\t\t\t\t<Point x=\"{}\" y=\"{}\"/>\r\n", t(3 + 2 * j), t(4 + 2 * j));
@@ -287,16 +358,8 @@ fn connector(it: &Node, names: &HashMap<&str, &str>, out: &mut String) -> Option
         format!("{item}\t\t\t\t\t\t<PortIndex>{port}</PortIndex>\r\n")
     };
     *out += &format!("\t\t\t\t<Connect>\r\n\t\t\t\t\t<From>\r\n{}\t\t\t\t\t</From>\r\n\t\t\t\t\t<To>\r\n{}\t\t\t\t\t</To>\r\n\t\t\t\t</Connect>\r\n", end(atom(it.get(2)), t(i + 2)), end(atom(it.get(4)), t(i + 3)));
-    // ConnectorLineType: scheme.dll FUN_180016f00
-    let ln = p.get(i)?.list();
-    let lv = |k: usize| atom(ln.get(k));
-    let style = if ln.len() == 8 && lv(1) == "0" && raw(ln.get(2)) == "{0}" && lv(6) == LINE_KIND && lv(7) == "0" {
-        pick(lv(3), &[("0", "None"), ("1", "Solid"), ("2", "Dashed"), ("3", "Dotted"), ("4", "DashDotted"), ("5", "DashDottedDotted")])
-    } else {
-        format!("\u{1}{}", raw(p.get(i)))
-    };
+    line("Line", p.get(i)?, out);
     let b = |x: &str| pick(x, &[("0", "false"), ("1", "true")]);
-    *out += &format!("\t\t\t\t<Line width=\"{}\" gap=\"{}\">\r\n\t\t\t\t\t<v8ui:style xsi:type=\"sch:ConnectorLineType\">{style}</v8ui:style>\r\n\t\t\t\t</Line>\r\n", lv(4), b(lv(5)));
     // ConnectorTextLocation: scheme.dll FUN_180019a60; ArrowStyle: FUN_180018e90
     let arrow = |x: &str| pick(x, &[("0", "None"), ("1", "Filled"), ("2", "Blank")]);
     let j = i + 5 + 5 * nm;
@@ -327,6 +390,24 @@ mod tests {
         assert_eq!(c("{3,4,{-14}}"), "auto");
         assert!(c("{3,3,{-99}}").starts_with('\u{1}'));
         assert_eq!(c("{3,2,{8}}"), "web:Black");
+    }
+
+    #[test]
+    fn activity_with_standard_picture() {
+        let (id, _) = std_pictures().find(|(_, n)| *n == "Document").unwrap();
+        let head = r#"{{4,12,{1,0},"Step",1},4,00000000-0000-0000-0000-000000000012,0}"#;
+        let style = "{7,{3,4,{0}},{3,3,{-22}},{3,3,{-3}},{7,3,0,1,100},{1,0},1,1,1,0,0,0,0,0}";
+        let pic = format!(r#"{{4,1,{{0,{id}}},"",-1,-1,1,0,""}}"#);
+        let border = format!("{{4,0,{{0}},1,1,0,{LINE_KIND},0}}");
+        let shape = format!("{{{style},5,0,0,10,10,4,0,0,9,0,9,9,0,9,4,{pic},{border}}}");
+        let step = format!(r#"{{{head},8,{{{{{shape},3,2,0}}}},"",0,{{0}},{{0}},"A & B"}}"#);
+        let rec = format!("{{5,{{{{1,{{3,4,{{0}}}},1,5,5,0,0}}}},1,5,{step},1}}");
+        let x = String::from_utf8(schema(&crate::brace::parse(&rec).unwrap()).unwrap()).unwrap();
+        assert!(x.contains("<Activity id=\"12\" uuid=\"00000000-0000-0000-0000-000000000012\">"));
+        assert!(x.contains(">StdPicture.Document</Ref>"));
+        assert!(x.contains("<TaskDescription>A &amp; B</TaskDescription>"));
+        assert!(x.contains("<AddressingAttributes/>") && x.contains("<Event name=\"OnExecute\"/>"));
+        assert!(!x.contains('\u{1}'), "{x}");
     }
 
     /// Synthetic decoration and connector with independent coordinates and IDs.

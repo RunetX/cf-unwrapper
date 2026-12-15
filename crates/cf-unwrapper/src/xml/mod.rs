@@ -13,6 +13,7 @@ pub mod common;
 pub mod dcs;
 pub mod diff;
 pub mod down;
+mod eds;
 pub mod edit;
 pub mod newform;
 pub mod ext;
@@ -32,6 +33,7 @@ pub mod payload;
 pub mod predefined;
 pub mod rights;
 pub mod standard;
+mod suppliers;
 pub mod xdto_table;
 pub mod events_table;
 pub mod commands_table;
@@ -64,6 +66,7 @@ fn nested_dir(kind: &str) -> Option<&'static str> {
         "Command" => Some("Commands"),
         "Template" => Some("Templates"),
         "Subsystem" => Some("Subsystems"),
+        "Table" => Some("Tables"),
         _ => None,
     }
 }
@@ -256,6 +259,9 @@ impl Exporter<'_> {
         self.files(it, &own)?;
         for ch in &it.children {
             if let Some(d) = nested_dir(ch.kind) {
+                if !self.safe(&ch.header.name) {
+                    continue;
+                }
                 // у команд своего файла описания нет — они в описании владельца
                 if ch.kind != "Command" && self.mode != Mode::Forms {
                     match classes::descriptor(self.cfg, self.index, ch.kind, ch) {

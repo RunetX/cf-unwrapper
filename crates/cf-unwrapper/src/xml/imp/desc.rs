@@ -14,7 +14,7 @@ fn template(class: &str, owner: Option<&str>) -> Option<String> {
     if class == "Form" {
         // обертка тела формы — по классу владельца (сверено по всем формам БП и 8.5)
         let (pre, post) = match owner? {
-            "AccountingRegister" | "BusinessProcess" | "ChartOfAccounts" | "ChartOfCharacteristicTypes" | "Task" => ("{1,", ",0}"),
+            "AccountingRegister" | "BusinessProcess" | "ChartOfAccounts" | "ChartOfCharacteristicTypes" | "Task" | "Table" => ("{1,", ",0}"),
             // shortcut: критерий отбора — по записям загрузки ERP (ЗадачиПоЭкземпляруБюджета) и БП 3.0.107 (ФайлыВТоме),
             // сериализатор описания формы по классу владельца не прочитан — пересмотреть при первом расхождении
             "AccumulationRegister" | "Catalog" | "ChartOfCalculationTypes" | "Document" | "DocumentJournal" | "Enum" | "ExchangePlan" | "FilterCriterion" | "InformationRegister" | "SettingsStorage" => ("{1,{0,", "},0}"),
@@ -46,6 +46,8 @@ fn template(class: &str, owner: Option<&str>) -> Option<String> {
         "CommandGroup" => "{1,{3,$p:Picture,$t:Category,$t:Representation,$m:ToolTip,{0},$H},0}",
         "Constant" => "{1,{16,$attr,$gt:Manager,$gv:Manager,$gt:ValueManager,$gv:ValueManager,$t:DataLockControlMode,$b:UseStandardCommands,$m:ExtendedPresentation,$m:Explanation,$r:DefaultForm,0,$t:DataHistory,$gt:ValueKey,$gv:ValueKey,$b:UpdateDataHistoryImmediatelyAfterWrite,$b:ExecuteAfterWriteDataHistoryVersionProcessing},0}",
         "Enum" => "{1,{20,$gt:Ref,$gv:Ref,$gt:Manager,$gv:Manager,{0,$H},$b:UseStandardCommands,$gt:List,$gv:List,$r:DefaultListForm,$r:DefaultChoiceForm,$t:ChoiceMode,$b:QuickChoice,$r:AuxiliaryListForm,$r:AuxiliaryChoiceForm,$m:ListPresentation,$m:ExtendedListPresentation,$m:Explanation,$std,$chars,$t:ChoiceHistoryOnInput},4,$coll:33f2e54b-37ce-4a7a-a569-b648d7aa4634:Form,$coll:3daea016-69b7-4ed4-9453-127911372fe6:Template,$cmds:6d8d73a7-ba29-401d-9032-3872ec2d6433,$enum_values}",
+        "ExternalDataSource" => super::eds::SOURCE,
+        "Table" => super::eds::TABLE,
         c => return super::refs::template(c).map(str::to_string),
     }
     .to_string())
@@ -74,6 +76,14 @@ pub fn record(doc: &El, class: &str, owner: Option<&str>, full: Option<&str>, x:
         None => format!("{class}.{}", props.text_of("Name")?),
     };
     let o = Obj { class, full: &full, el: obj, gen: obj.child("InternalInfo") };
+    let tpl = if doc.attr("version") == Some("2.20") {
+        // В старых описаниях нет дополнительных свойств формы и отчёта из 8.5.
+        match class {
+            "CommonForm" | "Form" => tpl.replace("{14,$H,", "{13,$H,").replace(",$t:UseInInterfaceCompatibilityMode}", "}"),
+            "Report" => tpl.replacen("{1,{20,", "{1,{19,", 1).replace(",$empty:AuxiliaryVariantForm}", "}"),
+            _ => tpl,
+        }
+    } else { tpl };
     let n = p.fill(&tpl, &mut |q| if q == "uuid" { Ok(vec![a(uuid)]) } else { custom(q, &p, &o) })?;
     // пустой ChildObjects — так у объектов без вложенных; непустой без загрузки останется непрочитанным
     if let Some(co) = obj.child("ChildObjects") {
@@ -153,6 +163,15 @@ fn custom(q: &str, p: &Props, o: &Obj) -> Result<Vec<Node>, String> {
         return r;
     }
     match q {
+        "eds_fields" => return Ok(vec![super::eds::fields(p.x, o)?]),
+        "eds_keys" => return Ok(vec![md_list(p.x, p.get("KeyFields")?, "xr:Field", &|r| r)?]),
+        "eds_parent" => return Ok(vec![super::attr::value(p.x, p.get("UnfilledParentValue")?)?]),
+        "eds_expression" => {
+            if !p.text("ExpressionInDataSource")?.is_empty() {
+                return Err("ExpressionInDataSource: непустое выражение не поддерживается".into());
+            }
+            return Ok(vec![l(vec![a("0"), s(""), s(""), l(vec![a("0"), a("0"), a("0")])])]);
+        }
         "event" => {
             let e = p.text("Event")?;
             // пустое событие — обе части пустые
@@ -179,7 +198,7 @@ fn custom(q: &str, p: &Props, o: &Obj) -> Result<Vec<Node>, String> {
             v[1] = a(((v.len() - 2) / 2).to_string());
             return Ok(vec![l(v)]);
         }
-        "style" => return Ok(vec![super::ui::style_value(p.get("Value")?)?]),
+        "style" => return Ok(vec![super::ui::style_value_for(p.get("Value")?, p.x.xml220)?]),
         "ccbody" => return Ok(vec![super::refs::command_body(p, p.bool("IncludeHelpInContents")?)?]),
         // назначения `{N,{"#",1708fdaa-…,<1|2>}…}`
         "purposes" => {
@@ -221,6 +240,10 @@ fn custom(q: &str, p: &Props, o: &Obj) -> Result<Vec<Node>, String> {
             for e in o.children("EnumValue") {
                 let id = e.req_attr("uuid")?;
                 let vp = Props { el: e.req("Properties")?, x: p.x, id };
+                if p.x.xml220 {
+                    v.push(l(vec![l(vec![a("0"), vp.header()?]), a("0")]));
+                    continue;
+                }
                 let color=match vp.text("Color")?.as_str() {"auto"=>l(vec![a("4"),a("4"),l(vec![a("0")]),a("4")]),c=>super::ui::color(c).ok_or(format!("EnumValue: неизвестный цвет {c}"))?};
                 v.push(l(vec![l(vec![a("1"), vp.header()?, color]), a("0")]));
             }
@@ -267,8 +290,8 @@ pub fn check_root(doc: &El) -> Result<(), String> {
         return Err(format!("корень <{}> вместо <MetaDataObject>", doc.name));
     }
     STD.with(|std| {
-        if doc.attrs.len() != std.len() || std.iter().any(|(k, v)| doc.attr(k) != Some(v)) {
-            return Err("пространства имен или версия <MetaDataObject> не как у выгрузки 2.21".to_string());
+        if !doc.schema(std.iter().map(|(k,v)| (k.as_str(),v.as_str()))) {
+            return Err("пространства имен или версия <MetaDataObject> не как у выгрузки 2.20/2.21".to_string());
         }
         Ok(())
     })

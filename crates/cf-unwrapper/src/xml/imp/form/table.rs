@@ -27,7 +27,6 @@ pub(super) fn table_command(name: &str, dl: bool, sc: bool) -> Option<&'static s
         "AddFilterItem" if sc => "fca750bc-4fb6-40e2-ae0f-e818939a32e7",
         "AddFilterItemGroup" if sc => "a5fdef31-bbf0-4a9d-98aa-fd5fd8f1344a",
         "AddOrderItem" if sc => "62ff963c-9426-43af-bb23-1d2ef3a9a0c1",
-        // AddAutoOrderItem и Expand — только парой (см. исключенные команды таблицы)
         "AddAutoOrderItem" if sc => "48e12019-0fd6-46eb-aab6-2acba716a623",
         "Expand" if sc => "fc120c02-7f39-469b-b357-b2dd8d4b0765",
         "CancelSearch" => "44ad3ec9-f3c2-4913-9224-5f9fb6418743",
@@ -174,7 +173,7 @@ impl F<'_> {
             "DocumentJournal" | "Catalog" | "Document" | "ChartOfCharacteristicTypes" | "ChartOfAccounts" | "ChartOfCalculationTypes" | "ExchangePlan"
             | "BusinessProcess" | "Task" => Some("ec576e13-1e76-4c33-98aa-a33204514227"),
             "InformationRegister" => {
-                let p = &self.x.objects.get(mt)?.props;
+                let p = &self.x.objects.get(mt.strip_suffix(".SliceLast").or_else(|| mt.strip_suffix(".SliceFirst")).unwrap_or(mt))?.props;
                 let p = |k: &str| p.get(k).map(String::as_str);
                 (p("WriteMode") == Some("Independent") && p("InformationRegisterPeriodicity") != Some("RecorderPosition"))
                     .then_some("8d772f97-c0ef-47c0-9cb0-efea28c61341")
@@ -226,7 +225,14 @@ impl F<'_> {
         let id = e.req_attr("id")?;
         let name = e.req_attr("name")?;
         let dp = p.get("DataPath").map(txt).transpose()?;
-        let kind = self.table_kind(dp.as_deref());
+        let kind = if p.get("ViewMode").is_some() && p.get("SettingsNamedItemDetailedRepresentation").is_some() {
+            Kind::Settings
+        } else if p.get("AutoRefresh").is_some() && dp.as_deref().is_some_and(|d| d.parse::<u32>().is_ok()) {
+            // Неразрешённая ссылка на удалённый реквизит списка.
+            Kind::List
+        } else {
+            self.table_kind(dp.as_deref())
+        };
         // нет RowSelectionMode — «не задано» формы конструктора 8.5: хвост 17 = 2 (`form_v59::UNSET_ROW_SELECTION`)
         let (rsm, rsm_tail) = match p.get("RowSelectionMode") {
             Some(r) => {
@@ -261,6 +267,11 @@ impl F<'_> {
             (Some(r), Some(t)) => self.rel_path(t, r)?,
             (Some(r), None) => return Err(err(r, "картинка строк без пути таблицы")),
         };
+        let (hlines, vlines, alt) = if self.v50 {
+            ("HorizontalLines", "VerticalLines", "UseAlternationRowColor")
+        } else {
+            ("HorizontalLinesBWA", "VerticalLinesBWA", "UseAlternationRowColorBWA")
+        };
         let mut v = vec![a("73"), l(vec![a(id), a(ELEM)]), a("0"), p.tok("Representation", &[("List", 0), ("Tree", 2)], 1)?];
         match p.get("UserVisible") {
             Some(u) => v.extend([a("1"), adjustable(self.x, Some(u))?]),
@@ -294,11 +305,11 @@ impl F<'_> {
             p.num("FooterHeight", "1")?,
             p.tok("HorizontalScrollBar", &[("DontUse", 0), ("UseAlways", 1)], 2)?,
             p.tok("VerticalScrollBar", &[("DontUse", 0), ("UseAlways", 1)], 2)?,
-            p.b("HorizontalLinesBWA", "1")?,
+            p.b(hlines, "1")?,
             a("0"),
             a("0"),
             a("0"),
-            p.b("UseAlternationRowColorBWA", "1")?,
+            p.b(alt, "1")?,
             p.b("AutoInsertNewRow", "0")?,
             p.tok("InitialListView", &[("Beginning", 0), ("End", 1)], 2)?,
             p.tok("InitialTreeView", &[("ExpandTopLevel", 1), ("ExpandAllLevels", 2)], 0)?,
@@ -320,7 +331,7 @@ impl F<'_> {
         // словарь
         let events_el = p.get("Events");
         let cs = p.get("CommandSet");
-        let touched = events_el.is_some_and(|x| x.peek_elems().next().is_some()) || cs.is_some() || self.referenced.contains(name);
+        let touched = events_el.is_some_and(|x| x.peek_elems().any(|c| !c.peek_attr("name").is_some_and(crate::brace::is_guid))) || cs.is_some() || self.referenced.contains(name);
         // свойство 0x13 (`{"S",""}`) объявляют расширения табличной части, таблицы значений, дерева и списка значений
         // (mngbase: классы universalCollection B/C, universalTree, valueList); набору записей регистра такое расширение не
         // подходит — ключа нет (движения документа `Объект.RegisterRecords.<регистр>`)
@@ -374,14 +385,9 @@ impl F<'_> {
                     // ИнтерфейсДокументовЭДО.АрхивЭлектронныхДокументов, с ней GetURL — СервисДоставки.ОтражениеДоставки);
                     // порядок команд таблицы списка (FUN_180611300 с FUN_180455490) не выведен
                     let main = self.attrs.get(dp.as_deref().unwrap_or_default()).is_some_and(|a| a.main_table.is_some());
-                    if kind == Kind::List && n == if main { "GetURL" } else { "SearchEverywhere" } {
+                    if !self.v50 && kind == Kind::List && n == if main { "GetURL" } else { "SearchEverywhere" } {
                         gs.push("07c3d8a2-e24d-4d52-b430-f5f7a131429c");
                     }
-                }
-                // пара исключается только вместе: какой GUID какое имя — не установлено (БП и 8.5)
-                const PAIR: [&str; 2] = ["48e12019-0fd6-46eb-aab6-2acba716a623", "fc120c02-7f39-469b-b357-b2dd8d4b0765"];
-                if PAIR.iter().filter(|g| gs.contains(g)).count() == 1 {
-                    return Err(err(cs, "AddAutoOrderItem и Expand исключаются только вместе"));
                 }
                 gs.sort_unstable();
                 if gs.windows(2).any(|w| w[0] == w[1]) {
@@ -436,8 +442,8 @@ impl F<'_> {
             importance(e)?,
             p.tok("FileDragMode", &[("AsFile", 0)], 1)?,
             a("0"),
-            p.tri("HorizontalLinesBWA")?,
-            p.tri("VerticalLinesBWA")?,
+            p.tri(hlines)?,
+            p.tri(vlines)?,
             p.tok("HierarchyPanelLocation",&[("Auto",0),("None",1)],0)?,
             a("0"),
             s(""),
@@ -446,7 +452,7 @@ impl F<'_> {
             a("1"),
             panel(name, "ПанельДействийВыделенныхСтрок", "10"),
             a("0"),
-            p.tri("UseAlternationRowColorBWA")?,
+            if self.v50 { p.b(alt, "0")? } else { p.tri(alt)? },
             a(if scb { "1" } else { "0" }),
             p.tok("CommandBarLocation", &[("None", 0), ("Top", 1), ("Bottom", 1)], 2)?,
             a("1"),
@@ -600,7 +606,7 @@ impl F<'_> {
             // пользовательские настройки (f099bb57, проверка FUN_1803d9530) — слоты 3 и 0x15 (FUN_1803db320), умолчания
             // FUN_1803db330: перечисления c04ead79 и 2eb62aaa, значение 0. ViewMode из XML проходит проверку
             // FUN_1803db400 (тип c04ead79); ComplexSettingsViewMode читатель не ставит (см. `table`) — всегда умолчание.
-            "UserSettings" if touched => {
+            "UserSettings" if touched && !self.v50 => {
                 let vm = match p.get("ViewMode") {
                     Some(x) => token(x, &[("All", 0), ("QuickAccess", 1)])?,
                     None => a("0"),
@@ -609,7 +615,7 @@ impl F<'_> {
             }
             // без прикрепления расширения (как у таблицы списка: FUN_1802c1660 при загрузке — только пути A–D) в словаре
             // только свойства, которые ставит читатель (FUN_180734ba0 → ключ FUN_180731700: ViewMode 3, …Representation 4)
-            _ if !touched => {
+            _ if !touched || last == "UserSettings" => {
                 let mut v = Vec::new();
                 if let Some(vm) = p.get("ViewMode") {
                     v.push(("3", hash("c04ead79-749a-4981-915e-6fcb144f44e4", token(vm, &[("All", 0), ("QuickAccess", 1)])?)));
@@ -872,7 +878,7 @@ mod tests {
         // параметры данных настроек — словарь как у ItemDataParameters; без обращения к расширению — пустой
         let x = Index::default();
         let read = |_: &str| -> Result<Vec<u8>, String> { Err(String::new()) };
-        let f = F { x: &x, attrs: Default::default(), main: None, cmds: Default::default(), items: Default::default(), referenced: Default::default(), read: &read, used: Default::default(), lists: Default::default(), list_req: Default::default() };
+        let f = F { v50: false, x: &x, attrs: Default::default(), main: None, cmds: Default::default(), items: Default::default(), referenced: Default::default(), read: &read, used: Default::default(), lists: Default::default(), list_req: Default::default() };
         let e = crate::xml::imp::dom::parse("<Table/>").unwrap();
         let p = Props::new(&e).unwrap();
         let dp = f.settings_dict(&e, &p, "К.Settings.DataParameters", true).unwrap();

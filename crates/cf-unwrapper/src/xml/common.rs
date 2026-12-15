@@ -16,6 +16,21 @@ pub const GENERATED: &[(&str, &[(&str, &str, usize)])] = &[
     ("Constant", &[("ConstantManager", "Manager", 2), ("ConstantValueManager", "ValueManager", 4), ("ConstantValueKey", "ValueKey", 13)]),
     ("DefinedType", &[("DefinedType", "DefinedType", 1)]),
     ("SettingsStorage", &[("SettingsStorageManager", "Manager", 2)]),
+    ("ExternalDataSource", &[
+        ("ExternalDataSourceManager", "Manager", 2),
+        ("ExternalDataSourceTablesManager", "TablesManager", 4),
+        ("ExternalDataSourceCubesManager", "CubesManager", 6),
+    ]),
+    ("Table", &[
+        ("ExternalDataSourceTableManager", "Manager", 2),
+        ("ExternalDataSourceTableObject", "Object", 10),
+        ("ExternalDataSourceTableRef", "Ref", 12),
+        ("ExternalDataSourceTableList", "List", 14),
+        ("ExternalDataSourceTableRecord", "Record", 6),
+        ("ExternalDataSourceTableRecordSet", "RecordSet", 4),
+        ("ExternalDataSourceTableRecordKey", "RecordKey", 8),
+        ("ExternalDataSourceTableRecordManager", "RecordManager", 36),
+    ]),
     ("DataProcessor", &[("DataProcessorObject", "Object", 1), ("DataProcessorManager", "Manager", 7)]),
     ("Report", &[("ReportObject", "Object", 1), ("ReportManager", "Manager", 12)]),
     ("FilterCriterion", &[("FilterCriterionManager", "Manager", 1), ("FilterCriterionList", "List", 3)]),
@@ -52,6 +67,7 @@ pub const PLATFORM_TYPES: &[(&str, &str, &str)] = &[
     ("0a52f9de-73ea-4507-81e8-66217bead73a", "v8:TypeSet", "cfg:ExchangePlanRef"),
     ("38bfd075-3e63-4aaa-a93e-94521380d579", "v8:TypeSet", "cfg:DocumentRef"),
     ("e61ef7b8-f3e1-4f4b-8ac7-676e90524997", "v8:TypeSet", "cfg:CatalogRef"),
+    ("11e5f865-1501-40c6-b4d4-022095a296a5", "v8:TypeSet", "cfg:BusinessProcessRoutePointRef"),
     ("214fa4d8-6ba4-4748-a5e1-6332b5887780", "v8:TypeSet", "cfg:BusinessProcessRef"),
     ("6291e9b3-8df5-44e1-b6b2-d9fe008016c0", "v8:TypeSet", "cfg:TaskRef"),
     ("99892482-ed55-4fb5-a7f7-20888820a758", "v8:TypeSet", "cfg:ChartOfCharacteristicTypesRef"),
@@ -67,11 +83,11 @@ pub fn platform_type(id: &str) -> Option<(&'static str, &'static str)> {
     PLATFORM_TYPES.iter().find(|(g, _, _)| *g == id).map(|(_, el, v)| (*el, *v))
 }
 
-/// Порядок наборов «любая ссылка» в выгрузке (собран по описаниям типов БП 3.0.171; AnyIBRef встречен только после простых типов).
+/// Порядок наборов «любая ссылка» в выгрузке соответствует порядку GUID типов платформы.
 /// EnumRef — после DocumentRef и перед ChartOfCalculationTypesRef (БП, УТ; ERP 2.5.22: DocumentRef, EnumRef, …).
 pub const GENERIC_SETS: &[&str] = &[
-    "cfg:ExchangePlanRef", "cfg:BusinessProcessRef", "cfg:DocumentRef", "cfg:EnumRef", "cfg:ChartOfCalculationTypesRef", "cfg:TaskRef",
-    "cfg:ChartOfCharacteristicTypesRef", "cfg:ChartOfAccountsRef", "cfg:CatalogRef", "cfg:AnyIBRef",
+    "cfg:ExchangePlanRef", "cfg:BusinessProcessRoutePointRef", "cfg:BusinessProcessRef", "cfg:AnyIBRef", "cfg:DocumentRef", "cfg:EnumRef", "cfg:ChartOfCalculationTypesRef", "cfg:TaskRef",
+    "cfg:ChartOfCharacteristicTypesRef", "cfg:ChartOfAccountsRef", "cfg:CatalogRef",
 ];
 
 /// «Любые» типы источников подписок: GUID класса (объекты, наборы записей) или свой GUID (менеджеры).
@@ -114,6 +130,7 @@ pub const ANY_TYPES: &[(&str, &str, &str)] = &[
 /// Типы платформы со своим пространством имен: (GUID, пространство, префикс — `None`: `d<уровень>p1`, имя).
 pub const NS_TYPES: &[(&str, &str, Option<&str>, &str)] = &[
     ("cab0d12b-3c88-4993-8edc-8c3827cadc7d", "http://v8.1c.ru/8.1/data-composition-system/settings", Some("dcsset"), "SettingsComposer"),
+    ("ebf766b1-f32c-11d3-9851-008048da1252", "http://v8.1c.ru/8.1/data/txtedt", None, "TextDocument"),
     ("3543ef08-3316-4f7e-9447-0cd0a1cbf1d5", "http://v8.1c.ru/8.2/data/chart", None, "Chart"),
     // ERP 2.5.22 ПомощникИсправленияОстатковТоваровОрганизаций: префикс mxl на самом элементе
     ("e603103e-a318-4edc-a014-b1c6cf94d49f", "http://v8.1c.ru/8.2/data/spreadsheet", Some("mxl"), "SpreadsheetDocument"),
@@ -125,6 +142,23 @@ pub struct Index {
     pub full: HashMap<String, String>,
     /// TypeId генерируемого типа → `CatalogRef.Валюты`.
     pub types: HashMap<String, String>,
+}
+
+/// Выдаёт все пары TypeId → имя объекта, в том числе для вложенной таблицы.
+/// Имя таблицы для GeneratedType включает имя источника. Возвращает разобранное описание.
+pub(super) fn index_types(cfg: &Config, it: &Item, name: &str, mut add: impl FnMut(String, String)) -> Option<Node> {
+    let (_, gen) = GENERATED.iter().find(|(c, _)| *c == it.kind)?;
+    let mut root = object_brace(cfg, it)?;
+    // Регистр бухгалтерии `{21,…}` — позиции как у описания (ERP 2.5.22: Международный).
+    if it.kind == "AccountingRegister" {
+        super::classes_regs::upgrade_21(&mut root);
+    }
+    for (prefix, _, pos) in *gen {
+        if let Some(id) = root.at(&[1, *pos]).and_then(Node::atom).filter(|a| is_guid(a)) {
+            add(id.to_string(), format!("{prefix}.{name}"));
+        }
+    }
+    Some(root)
 }
 
 impl Index {
@@ -149,16 +183,11 @@ impl Index {
                     n.roots.iter().for_each(|r| predefined(r, &path, &mut pre));
                 }
             }
-            let gen = GENERATED.iter().find(|(c, _)| *c == class).map(|(_, t)| *t).unwrap_or(&[]);
-            if let Some(mut root) = (!gen.is_empty()).then(|| object_brace(cfg, it)).flatten() {
-                // регистр бухгалтерии `{21,…}` — позиции как у описания (ERP 2.5.22: Международный)
-                if class == "AccountingRegister" {
-                    super::classes_regs::upgrade_21(&mut root);
-                }
-                for (prefix, _, pos) in gen {
-                    if let Some(id) = root.at(&[1, *pos]).and_then(Node::atom).filter(|a| is_guid(a)) {
-                        types.push((id.to_string(), format!("{prefix}.{}", it.header.name)));
-                    }
+            let mut add = |id, name| types.push((id, name));
+            index_types(cfg, it, &it.header.name, &mut add);
+            if class == "ExternalDataSource" {
+                for table in it.children.iter().filter(|c| c.kind == "Table") {
+                    index_types(cfg, table, &format!("{}.{}", it.header.name, table.header.name), &mut add);
                 }
             }
             (path, pre, types)
@@ -688,6 +717,6 @@ mod tests {
         let x = Index { full: HashMap::new(), types: HashMap::new() };
         // AnyIBRef, потом простые: в выгрузке набор «любая ссылка» — после них
         let p = node("{\"Pattern\",{\"#\",280f5f0e-9c8a-49cc-bf6d-4d296cc17a63},{\"#\",e61ef7b8-f3e1-4f4b-8ac7-676e90524997},{\"B\"}}");
-        assert_eq!(xml(|w| type_desc(w, "Type", &x, &p)), "<Type>|<v8:Type>xs:boolean</v8:Type>|<v8:TypeSet>cfg:CatalogRef</v8:TypeSet>|<v8:TypeSet>cfg:AnyIBRef</v8:TypeSet>|</Type>");
+        assert_eq!(xml(|w| type_desc(w, "Type", &x, &p)), "<Type>|<v8:Type>xs:boolean</v8:Type>|<v8:TypeSet>cfg:AnyIBRef</v8:TypeSet>|<v8:TypeSet>cfg:CatalogRef</v8:TypeSet>|</Type>");
     }
 }

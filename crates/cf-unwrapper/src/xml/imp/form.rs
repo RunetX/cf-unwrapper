@@ -1,5 +1,5 @@
 //! Управляемая форма `Ext/Form.xml` + `Ext/Form/Module.bsl` → запись `<uuid формы>.0` (обратное `xml/form.rs`,
-//! `xml/form_v59.rs`). Загрузка платформы пишет все формы версией 59 (узлы новых версий с дописанными полями).
+//! `xml/form_v59.rs`). Сериализация 8.5 пишет версию 59, 8.3.27 — версию 50.
 //!
 //! Раскладки узлов и значения полей, которых нет в XML, сняты со сверки XML ↔ записи загрузки платформы
 //! (БП 3.0.171, 7 573 формы): поле — постоянное или функция одного свойства XML. Незнакомое — отказ.
@@ -187,6 +187,7 @@ fn functional_options(x: &Index, e: Option<&El>) -> R<Node> {
 /// Событие формы → GUID (обратное `form_event` выгрузки); у записи — по основному реквизиту.
 fn form_event(name: &str, document: bool) -> Option<&'static str> {
     Some(match name {
+        "ActivationProcessing" => "b47699e1-b5d8-4c8a-91e9-183dec5820f5",
         "AfterWrite" => "047d4d09-961c-4bdc-8519-eef10674c35b",
         "AfterWriteAtServer" => "213d1900-dcad-4616-9f20-3f077156a40f",
         "BeforeClose" => "52dbb775-1631-4fd5-8c55-1615b5881dac",
@@ -310,6 +311,8 @@ struct Item {
 }
 
 struct F<'a> {
+    /// Формат XML 2.20 (8.3.27), запись формы версии 50.
+    v50: bool,
     x: &'a Index,
     attrs: HashMap<String, Attr>,
     main: Option<String>,
@@ -478,7 +481,7 @@ impl F<'_> {
     /// Состав командной панели мобильного устройства `{59,N,("",{"N",<id элемента>})…}` (сверка БП: 65 форм, у всех
     /// представление пустое и пометка 0).
     fn mobile_bar(&self, e: Option<&El>) -> R<Node> {
-        let mut v = vec![a("59"), a("0")];
+        let mut v = vec![a(if self.v50 { "50" } else { "59" }), a("0")];
         if let Some(e) = e {
             for it in e.elems() {
                 if it.name != "xr:Item" {
@@ -561,7 +564,12 @@ impl F<'_> {
         match ca {
             None => {
                 v.push(a("0"));
-                v.push(l(vec![super::payload::base64_atom(EMPTY_SETTINGS.as_bytes())]));
+                let settings = if self.v50 {
+                    EMPTY_SETTINGS.replace(r#" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette""#, "")
+                } else {
+                    EMPTY_SETTINGS.into()
+                };
+                v.push(l(vec![super::payload::base64_atom(settings.as_bytes())]));
             }
             Some(ca) => {
                 let (fields, text) = self.conditional_appearance(ca)?;
@@ -617,12 +625,17 @@ impl F<'_> {
                 // ЭлектронныйДокументИсходящийЭДО.ФормаПросмотра `Объект.СписокПодписантов.КоличествоСтрок`).
                 // shortcut: по двум образцам, место решения в платформе не найдено — при расхождении искать в mngbase.
                 Some((parent, _)) if self.is_collection(parent) && path.list().last().and_then(|p| p.get(0)).and_then(Node::atom).is_some_and(|c| c == "100000000" || c == "101000000") => l(vec![a("0")]),
-                Some((parent, _)) if self.is_collection(parent) => self.path_text(parent).map_err(|m| err(ca, &m))?,
+                Some((parent, _)) if self.is_collection(parent) => {
+                    let mut prefix = path.list()[..path.list().len() - 1].to_vec();
+                    prefix[0] = an(prefix.len() - 1);
+                    l(prefix)
+                }
                 _ => l(vec![a("0")]),
             };
             // второе имя — каноническое: русское имя стандартного реквизита (компоновка) — английским, если путь тот же
             let en: Vec<&str> = n.split('.').map(|p| match p {
                 "КоличествоСтрок" => "RowsCount",
+                "Значение" => "Value",
                 "СчетДт" => "AccountDr",
                 "СчетКт" => "AccountCr",
                 p => dlist::std_en(p).unwrap_or(p),
@@ -778,7 +791,7 @@ impl F<'_> {
                 l(vec![a("0"), a("1"), s("GanttChart"), l(vec![s("#"), a("3a6e63bf-16aa-42eb-b48c-2fff9670ad2f"), c])])
             }
             Some(st) if st.attr("xsi:type") == Some("pl:Planner") && st.attr("xmlns:pl") == Some("http://v8.1c.ru/8.3/data/planner") => {
-                l(vec![a("0"), a("1"), s("Planner"), l(vec![s("#"), a("43dc7f37-5b1d-42a7-8f28-f545080d0255"), planner(st)?])])
+                l(vec![a("0"), a("1"), s("Planner"), l(vec![s("#"), a("43dc7f37-5b1d-42a7-8f28-f545080d0255"), super::chart::planner(self.x, st)?])])
             }
             Some(st) => return Err(err(st, "настройки реквизита этого вида пока не загружаются")),
         };
@@ -895,16 +908,7 @@ impl F<'_> {
                     functional_options(self.x, p.get("FunctionalOptions").copied())?,
                     // старое поле использования текущей строки: 0 — Use, иначе 1 (8.5: Use — 1 из 1)
                     a(if cur.atom() == Some("0") { "0" } else { "1" }),
-                    match p.get("AssociatedTableElementId") {
-                        None => a("0"),
-                        Some(t) => {
-                            if t.attr("xsi:type") != Some("xs:string") {
-                                return Err(err(t, "AssociatedTableElementId не строкой"));
-                            }
-                            // имя элемента; нет элемента — `<id>:02023637…` (обратное выгрузке)
-                            item_id(self, t)?
-                        }
-                    },
+                    associated_table(self, p.get("AssociatedTableElementId").copied())?,
                     a("1"),
                     a("0"),
                     a("0"),
@@ -921,26 +925,6 @@ impl F<'_> {
 
 /// Элемент Form.xml обратно в текст XML (для сериализатора настроек компоновки): текст и значения атрибутов
 /// экранируются так, как пишет XDTO.
-/// Планировщик в настройках реквизита (обратно `form_settings::planner` выгрузки). shortcut: образец один
-/// (КонтактныеЛица.ФормаЛиды БП, все значения по умолчанию) — запись образца в виде 8.5 (цвета `{4,4,{0},4}`), если XML
-/// тот же; иначе отказ, пока не будет образцов с другими значениями.
-fn planner(st: &El) -> R<Node> {
-    const SAMPLE: &str = r##"{8,0,0,{4,4,{0},4},{4,4,{0},4},{4,4,{0},4},{4,4,{0},4},{8,3,0,1,100},00010101000000,00010101000000,1,0,0,{1,2,{"#","DLF=""DD"""},{"ru","DLF=""DD"""}},30,0,0,0,{3,2,1,{8,5,1,1,{4,0,{0},0,1,0,e5cabe59-d992-4d31-8086-3116931aff81,0},{4,4,{0},4},1,{1,1,{"ru","ДФ="}},{0,{1,0,0}},{4,4,{0},4},{4,4,{0},4},1},0,{4,4,{0},4},{4,4,{0},4},0},0,0,0,0,0,1,1,0,0,2,2,{3,0,{0},1,0,0,48312c09-257f-4b29-b280-284dd89efc1e},0}"##;
-    // XML образца без отступов (выгрузка БП)
-    const XML: &str = r##"<pl:borderColor>auto</pl:borderColor><pl:backColor>auto</pl:backColor><pl:textColor>auto</pl:textColor><pl:lineColor>auto</pl:lineColor><pl:font kind="AutoFont"/><pl:beginOfRepresentationPeriod>0001-01-01T00:00:00</pl:beginOfRepresentationPeriod><pl:endOfRepresentationPeriod>0001-01-01T00:00:00</pl:endOfRepresentationPeriod><pl:alignElementsOfTimeScale>true</pl:alignElementsOfTimeScale><pl:displayTimeScaleWrapHeaders>false</pl:displayTimeScaleWrapHeaders><pl:displayWrapHeaders>false</pl:displayWrapHeaders><pl:timeScaleWrapHeadersFormat><v8:item><v8:lang>#</v8:lang><v8:content>DLF="DD"</v8:content></v8:item><v8:item><v8:lang>ru</v8:lang><v8:content>DLF="DD"</v8:content></v8:item></pl:timeScaleWrapHeadersFormat><pl:periodicVariantUnit>Day</pl:periodicVariantUnit><pl:periodicVariantRepetition>0</pl:periodicVariantRepetition><pl:timeScaleWrapBeginIndent>0</pl:timeScaleWrapBeginIndent><pl:timeScaleWrapEndIndent>0</pl:timeScaleWrapEndIndent><pl:timeScale><placement xmlns="http://v8.1c.ru/8.2/data/chart">Left</placement><level xmlns="http://v8.1c.ru/8.2/data/chart"><measure>Second</measure><interval>1</interval><show>true</show><line width="1" gap="false"><v8ui:style xsi:type="v8ui:ChartLineType">None</v8ui:style></line><scaleColor>auto</scaleColor><dayFormatRule>MonthDay</dayFormatRule><format><v8:item><v8:lang>ru</v8:lang><v8:content>ДФ=</v8:content></v8:item></format><labels><ticks>0</ticks></labels><backColor>auto</backColor><textColor>auto</textColor><showPereodicalLabels>true</showPereodicalLabels></level><transparent xmlns="http://v8.1c.ru/8.2/data/chart">false</transparent><backColor xmlns="http://v8.1c.ru/8.2/data/chart">auto</backColor><textColor xmlns="http://v8.1c.ru/8.2/data/chart">auto</textColor><currentLevel xmlns="http://v8.1c.ru/8.2/data/chart">0</currentLevel></pl:timeScale><pl:displayCurrentDate>false</pl:displayCurrentDate><pl:itemsTimeRepresentation>DontDisplay</pl:itemsTimeRepresentation><pl:itemsBehaviorWhenSpaceInsufficient>CollapseItems</pl:itemsBehaviorWhenSpaceInsufficient><pl:autoMinColumnWidth>true</pl:autoMinColumnWidth><pl:autoMinRowHeight>true</pl:autoMinRowHeight><pl:minColumnWidth>0</pl:minColumnWidth><pl:minRowHeight>0</pl:minRowHeight><pl:fixDimensionsHeader>auto</pl:fixDimensionsHeader><pl:fixTimeScaleHeader>auto</pl:fixTimeScaleHeader><pl:border width="0"><v8ui:style xsi:type="v8ui:ControlBorderType">Single</v8ui:style></pl:border><pl:newItemsTextType>String</pl:newItemsTextType>"##;
-    let node = crate::brace::parse(SAMPLE)?;
-    let mut got = String::new();
-    for c in st.elems() {
-        xml_text(c, &mut got);
-    }
-    st.touch_all();
-    let norm = |t: &str| t.lines().map(str::trim).collect::<String>();
-    if norm(&got) != XML {
-        return Err(err(st, "планировщик не как образец (КонтактныеЛица.ФормаЛиды БП): запись не выведена"));
-    }
-    Ok(node)
-}
-
 fn xml_text(e: &El, out: &mut String) {
     let esc = |t: &str, attr: bool| {
         let t = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -1082,6 +1066,15 @@ fn form_dict<'e>(f: &F, doc: &'e El, get: &dyn Fn(&str) -> Option<&'e El>, class
     Ok(v)
 }
 
+/// У команд и групп ссылка на таблицу задаётся именем или строкой id:guid.
+fn associated_table(f: &F, table: Option<&El>) -> R<Node> {
+    match table {
+        None => Ok(a("0")),
+        Some(t) if t.attr("xsi:type") == Some("xs:string") => item_id(f, t),
+        Some(t) => Err(err(t, "AssociatedTableElementId не строкой")),
+    }
+}
+
 /// Ссылка на элемент формы: `<id>:02023637…` или имя элемента → id.
 fn item_id(f: &F, e: &El) -> R<Node> {
     let t = e.text()?;
@@ -1131,7 +1124,7 @@ fn report_dict<'e>(f: &F, get: &dyn Fn(&str) -> Option<&'e El>) -> R<Vec<(&'stat
     // настроек отчетов). shortcut: признак выведен по образцам, не из кода — при расхождении искать в mngbase.
     // отчет без основной схемы компоновки — тоже полный набор (форма настроек НастройкаСписка ERP)
     let no_schema = main_type.and_then(|t| t.strip_prefix("cfg:ReportObject.")).and_then(|n| f.x.objects.get(&format!("Report.{n}"))).is_some_and(|o| o.props.get("MainDataCompositionSchema").is_none_or(|v| v.is_empty()));
-    let full = !settings || main_type == Some("cfg:ReportObject") || no_schema;
+    let full = !settings || main_type == Some("cfg:ReportObject") || (no_schema && (!f.v50 || get("Events").is_some()));
     let folder = match get("CustomSettingsFolder") {
         None if !full => return Err("форма настроек отчета без CustomSettingsFolder: не встречено".into()),
         None => a("0"),
@@ -1197,13 +1190,8 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
     // при совместимости 8.3.16 и ниже (схема полей списка не пишется) платформа не объявляет dcssch в корне; при новой
     // совместимости корень без dcssch — не платформенный XML (префикс в настройках списка был бы не связан): отказ
     let no_sch = doc.attr("xmlns:dcssch").is_none() && x.compat.is_some_and(|c| c < 0x139bf);
-    for (k, v) in ROOT_NS.iter().filter(|(k, _)| !(no_sch && *k == "xmlns:dcssch")) {
-        if doc.attr(k) != Some(v) {
-            return Err(format!("<Form>: {k} не {v:?}"));
-        }
-    }
-    if doc.attrs.len() != ROOT_NS.len() - no_sch as usize {
-        return Err("<Form>: лишние атрибуты".into());
+    if !doc.schema(ROOT_NS.iter().copied().filter(|(k, _)| !(no_sch && *k == "xmlns:dcssch"))) {
+        return Err("<Form>: неверные атрибуты или версия".into());
     }
     let mut p: HashMap<&str, &El> = HashMap::new();
     for c in doc.elems() {
@@ -1260,7 +1248,8 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
     for a in p.get("Attributes").into_iter().flat_map(|at| at.peek_elems().filter(|e| e.name == "Attribute")) {
         let Some(st) = a.peek_child("Settings").filter(|s| s.peek_attr("xsi:type") == Some("DynamicList")) else { continue };
         let manual = st.peek_child("ManualQuery").and_then(El::peek_text).as_deref() == Some("true");
-        if let (false, Some(mt)) = (manual, st.peek_child("MainTable").and_then(El::peek_text)) {
+        if !manual {
+            let mt = st.peek_child("MainTable").and_then(El::peek_text).unwrap_or_default();
             let name = a.peek_attr("name").unwrap_or_default().to_string();
             lists.insert(name, dlist::List::new(x, &mt, st).map_err(|m| err(st, &m))?);
         }
@@ -1270,7 +1259,8 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
             lists.insert(name, dlist::List::from_query(x, st).map_err(|m| err(st, &m))?);
         }
     }
-    let f = F { x, attrs, main, cmds, items, referenced, read, used: Default::default(), lists: std::cell::RefCell::new(lists), list_req: Default::default() };
+    let v50 = doc.peek_attr("version") == Some("2.20");
+    let f = F { v50, x, attrs, main, cmds, items, referenced, read, used: Default::default(), lists: std::cell::RefCell::new(lists), list_req: Default::default() };
     f.list_ca_only(doc)?;
     f.list_paths_in_load_order(doc);
     if let Ok(dump) = std::env::var("CFKIT_DP_DUMP") {
@@ -1294,7 +1284,7 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
             return Err(err(p[k], &format!("{k} у формы пока не загружается")));
         }
     }
-    let wom = tok("WindowOpeningMode", &[("DontBlock", 0), ("LockOwner", 1), ("LockWholeInterface", 2)], 0)?;
+    let wom = tok("WindowOpeningMode", &[("DontBlock", 0), (if v50 { "LockOwnerWindow" } else { "LockOwner" }, 1), ("LockWholeInterface", 2)], 0)?;
     // WindowOpeningMode выгрузка пишет всегда (БП: 7 573 из 7 573); нет — «не задано» формы конструктора 8.5: второе
     // место режима — 3 (загрузка платформы, форма документа конструктора 27.10.2026)
     let wom_tail = if get("WindowOpeningMode").is_none() { a("3") } else { wom.clone() };
@@ -1307,12 +1297,13 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
     };
     // ShowCommandBar пишется при None/Top/Bottom: false при None, true при Top/Bottom
     match (cbl_code, get("ShowCommandBar").map(boolean).transpose()?) {
+        (_, None) if v50 => {}
         (1, None) | (0, Some(false)) | (2 | 3, Some(true)) => {}
         _ => return Err("ShowCommandBar не как у выгрузки".into()),
     }
     // Group выгрузка пишет всегда; нет — «не задано» формы конструктора 8.5 (хвост 7 = 4, `form_v59::UNSET_GROUP`):
     // у загрузки платформы тогда поле 11 корня и хвост 11 — 1, последнее поле группировки — 4 (эталон 27.10.2026)
-    let unset_group = get("Group").is_none();
+    let unset_group = !v50 && get("Group").is_none();
     let group = get("Group").map(txt).transpose()?.unwrap_or_else(|| "Vertical".into());
     let (g11, g18) = match group.as_str() {
         _ if unset_group => (1, 0),
@@ -1432,7 +1423,7 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
         Some(b) => String::from_utf8(b.strip_prefix(super::BOM).ok_or("модуль формы без BOM")?.to_vec()).map_err(|_| "модуль формы не UTF-8")?,
         None => String::new(),
     };
-    let root = l(vec![
+    let mut root = l(vec![
         a("4"),
         l(tree),
         s(text),
@@ -1444,6 +1435,9 @@ pub fn record(doc: &El, module: Option<&[u8]>, x: &Index, rel: &str, read: &dyn 
         a("0"),
         a("0"),
     ]);
+    if v50 {
+        crate::xml::form_v59::write_v50(&mut root)?;
+    }
     Ok((Rec::Raw(Doc::new(true, vec![root]).write()?.into_bytes()), f.used.take()))
 }
 

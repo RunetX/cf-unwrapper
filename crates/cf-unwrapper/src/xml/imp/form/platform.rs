@@ -49,6 +49,7 @@ pub(super) fn field_command(tag: &str, name: &str) -> Option<&'static str> {
         // разделы цепочки по видам поля — по строкам описаний IDS_FIELDCMD_FORMATTEDDOC*, IDS_FIELDCMD_PLANNERFIELD*,
         // IDS_FIELDCMD_PDFDOCUMENTFIELD* (mngbase.dll FUN_1803eca50): форматированный документ — до Today, PDF — с ScaleUp
         "FormattedDocumentField" => find(&DOCUMENT[..DOC_PLANNER], name),
+        "PlannerField" => find(&DOCUMENT[DOC_PLANNER..DOC_PDF], name),
         "PDFDocumentField" => find(&DOCUMENT[DOC_PDF..], name),
         "CalendarField" => unique(DOCUMENT, name),
         _ => None,

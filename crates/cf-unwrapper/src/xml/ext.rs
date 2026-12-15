@@ -434,9 +434,13 @@ pub fn client_interface(n: &Node) -> Result<Vec<u8>, String> {
             k += 1;
         }
         if flags & 2 != 0 && p == "b553047f-c9aa-4157-978d-448ecad24248" && num(b, k)? != 1 {
-            return Err(format!("интерфейс клиента: spr {} не сверен", atom(b, k)?));
+            if num(b, k)? != 2 {
+                return Err(format!("интерфейс клиента: spr {} не сверен", atom(b, k)?));
+            }
+            o.push_str(&format!("\t<panelDef{attrs}>\r\n\t\t<spr>Text</spr>\r\n\t</panelDef>\r\n"));
+        } else {
+            o.push_str(&format!("\t<panelDef{attrs}/>\r\n"));
         }
-        o.push_str(&format!("\t<panelDef{attrs}/>\r\n"));
         i += 2;
     }
     if n.list().get(i..).is_none_or(|t| t.iter().map(Node::atom).ne([Some("0")])) {

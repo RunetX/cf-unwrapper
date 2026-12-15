@@ -48,7 +48,7 @@ const PARTS: &[(&str, &str, &[&str])] = &[
 /// загрузки БП и 8.5 (в обеих одинаковы); где выгрузка не различает позиции группы (`group` выгрузки), загружается
 /// только пустое значение.
 const PROPS: &str = "{76,{0,$H},$empty_s:NamePrefix,$t:ScriptVariant,$m:BriefInformation,$m:DetailedInformation,$m:Copyright,\
-$m:VendorInformationAddress,$m:ConfigurationInformationAddress,$zero:DefaultInterface,$r:DefaultLanguage,$zero:DefaultStyle,$first_role,\
+$m:VendorInformationAddress,$m:ConfigurationInformationAddress,$r:DefaultStyle,$r:DefaultLanguage,$zero:DefaultInterface,$first_role,\
 $b:IncludeHelpInContents,$s:Vendor,$s:Version,$s:UpdateCatalogAddress,$t:DataLockControlMode,$empty_l:AdditionalFullTextSearchDictionaries,\
 $t:ObjectAutonumerationMode,$empty_l:Content,$t:DefaultRunMode,$r:CommonSettingsStorage,$r:ReportsUserSettingsStorage,$r:ReportsVariantsStorage,\
 $r:FormDataSettingsStorage,$compat,$empty_l:StandaloneConfigurationRestrictionRoles,$b:UseManagedFormInOrdinaryApplication,\
@@ -130,8 +130,20 @@ pub fn record(doc: &El, x: &Index) -> Result<Vec<u8>, String> {
     let p = Props { el: props, x, id: &oids[0].1 };
     props.text_of("Name")?;
     let extension=super::extension::adopted(c);
-    let pn = if extension {super::extension::configuration_props(c,&oids[0].1,x)?} else {p.fill(PROPS, &mut |q| custom(q, &p))?};
-    for t in EMPTY_ONLY.iter().filter(|_|!extension) {
+    let old = doc.attr("version") == Some("2.20");
+    // У 8.3.27 свойства версии 68 заканчиваются сразу за списком share.
+    let legacy;
+    let template = if old {
+        let (head, _) = PROPS.split_once(",$share,").ok_or("шаблон свойств конфигурации")?;
+        legacy = format!("{},$share,1}}", head.replacen("{76,", "{68,", 1));
+        &legacy
+    } else {
+        PROPS
+    };
+    let pn = if extension {super::extension::configuration_props(c,&oids[0].1,x)?} else {p.fill(template, &mut |q| custom(q, &p))?};
+    // В 2.20 два свойства с пустыми ссылками присутствуют только в XML.
+    let empty = if old { &["DefaultCollaborationSystemUsersChoiceForm", "DefaultConstantsForm"][..] } else { EMPTY_ONLY };
+    for t in empty.iter().filter(|_| !extension) {
         let e = p.get(t)?;
         if e.elems().next().is_some() || !e.text()?.is_empty() {
             return Err(format!("<{t}>: непустое значение не загружается — позиция в записи не установлена"));
@@ -155,6 +167,8 @@ pub fn record(doc: &El, x: &Index) -> Result<Vec<u8>, String> {
     let mut parts = Vec::new();
     for (k, (class, kind, guids)) in PARTS.iter().enumerate().take(oids.len()) {
         let oid = &oids[k].1;
+        // В 8.3.27 в основной части 25 коллекций, следующая появилась в 8.5.
+        let guids: Vec<&str> = guids.iter().copied().filter(|g| !old || *g != "102f6202-43fa-40b0-8898-acd3876daacb").collect();
         let mut v: Vec<Node> = match *kind {
             "main" => vec![a("1"), pn.clone(), a(guids.len().to_string())],
             "zero" => vec![a("6"), l(vec![a("1"), l(vec![l(vec![a("1"), a("0"), a(oid)]), a(ZERO)]), a(guids.len().to_string())])],

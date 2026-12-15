@@ -402,6 +402,18 @@ fn xml_down(src: &str, dst: &str, format: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn match_percent(same: usize, total: usize) -> String {
+    let pct = 100.0 * same as f64 / total.max(1) as f64;
+    // При неполном совпадении обычное округление может дать 100,0%.
+    if same < total && pct >= 99.95 {
+        if pct >= 99.99995 {
+            return ">99.9999%".into();
+        }
+        return format!("{pct:.4}%");
+    }
+    format!("{pct:.1}%")
+}
+
 fn xml_diff(a: &str, b: &str, examples: usize) -> Result<(), String> {
     let rows = cf_unwrapper::xml::diff::compare(Path::new(a), Path::new(b), examples)?;
     let (mut total, mut same) = (0, 0);
@@ -433,8 +445,8 @@ fn xml_diff(a: &str, b: &str, examples: usize) -> Result<(), String> {
         same += r.same;
     }
     out!(
-        "итого: {same} из {total} файлов совпали ({:.1}%)",
-        100.0 * same as f64 / total.max(1) as f64
+        "итого: {same} из {total} файлов совпали ({})",
+        match_percent(same, total)
     );
     Ok(())
 }
@@ -533,4 +545,17 @@ fn import_check(d: &str, r: &str, l: &str, n: usize) -> Result<(), String> {
     }
     out!("файлов отвергнуто: {}", imp.refused.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn partial_xml_matches_never_round_to_full_coverage() {
+        use super::match_percent;
+        assert_eq!(match_percent(0, 0), "0.0%");
+        assert_eq!(match_percent(2, 3), "66.7%");
+        assert_eq!(match_percent(9999, 10000), "99.9900%");
+        assert_eq!(match_percent(9_999_999, 10_000_000), ">99.9999%");
+        assert_eq!(match_percent(10000, 10000), "100.0%");
+    }
 }

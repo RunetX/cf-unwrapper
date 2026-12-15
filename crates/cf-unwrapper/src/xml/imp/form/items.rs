@@ -125,7 +125,10 @@ pub(super) fn item_event(tag: &str, name: &str) -> Option<String> {
         ("PictureField", "Click", "996b8c30-7a89-4973-8d56-2c9ce2976695"),
         ("PictureField", "Drag", "8ad48496-8d0b-4f6c-ae48-99d95227884b"),
         ("PictureField", "DragCheck", "0d644ff6-443b-4390-86fa-7f9105e42711"),
+        ("PeriodField", "OnChange", "fe115cc8-9e33-4684-a166-bd5136fe7a9f"),
         ("PictureField", "OnChange", "fe115cc8-9e33-4684-a166-bd5136fe7a9f"),
+        ("PlannerField", "OnActivate", "be7d3bef-f900-44da-a5e9-88da3c0a9a8a"),
+        ("PlannerField", "OnChange", "fe115cc8-9e33-4684-a166-bd5136fe7a9f"),
         ("PlannerField", "BeforeCreate", "2c8ad9e0-53f0-406d-9c8b-460f6cb6fd74"),
         ("PlannerField", "BeforeDelete", "6f758c30-b414-4949-a236-584bccb0102a"),
         ("PlannerField", "BeforeStartEdit", "82f5f464-5aa5-4efc-9813-51432c74ff8e"),
@@ -416,9 +419,11 @@ pub(super) fn shortcut(e: Option<&El>) -> R<Node> {
         "Del" => 46,
         "Ins" => 45,
         "BackSpace" => 8,
+        "Num *" => 106,
         "Num +" => 107,
         "Num -" => 109,
         "Num ." => 110,
+        "Num /" => 111,
         k if k.strip_prefix("Num ").is_some_and(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()) => 96 + (k.as_bytes()[4] - b'0') as i64,
         k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase()) => k.chars().next().unwrap_or('0') as i64,
         k if k.starts_with('F') => k[1..].parse::<i64>().ok().filter(|n| (1..=12).contains(n)).map(|n| n + 111).ok_or_else(|| err(e, &format!("клавиша {k}")))?,
@@ -801,8 +806,7 @@ impl F<'_> {
         if let Some(rest) = t.strip_prefix("Form.Item.") {
             let (item, n) = rest.split_once(".StandardCommand.").ok_or_else(|| err(e, "команда элемента"))?;
             let it = self.items.get(item).ok_or_else(|| err(e, &format!("нет элемента {item}")))?;
-            // у пары AddAutoOrderItem/Expand соответствие GUID имени не установлено — кнопкой не встречены
-            let sc = it.tag == "Table" && self.settings_table(Some(it.data_path.as_str()).filter(|d| !d.is_empty())) && !matches!(n, "AddAutoOrderItem" | "Expand");
+            let sc = it.tag == "Table" && self.settings_table(Some(it.data_path.as_str()).filter(|d| !d.is_empty()));
             // Delete кнопки таблицы списка со своим запросом — по составу команд таблицы списка (query::settings::list_delete)
             if let Some(l) = self.lists.borrow().get(it.data_path.as_str()).filter(|l| it.tag == "Table" && n == "Delete" && l.custom) {
                 let g = crate::query::settings::list_delete(self.x, &l.main).ok_or_else(|| err(e, "команда Delete кнопки таблицы списка со своим запросом: состав команд таблицы при этой основной таблице не выведен"))?;
@@ -897,7 +901,7 @@ impl F<'_> {
         Ok(l(v))
     }
 
-    /// Страницы (группа вида 3): свойства вида `{4,<отображение>,<события>,<использование текущей строки>,0,<отображение>}`.
+    /// Группа страниц хранит id связанной таблицы между CurrentRowUse и представлением.
     fn pages(&self, e: &El) -> R<Node> {
         let p = Props::new(e)?;
         let mut v = self.group_head(e, &p, 3)?;
@@ -908,7 +912,7 @@ impl F<'_> {
             p.tok("PagesRepresentation", REPR, 1)?,
             events(p.get("Events"), &|n| item_event("Pages", n))?,
             p.tok("CurrentRowUse", &[("Use", 0), ("DontUse", 1)], 2)?,
-            a("0"),
+            associated_table(self, p.get("AssociatedTableElementId"))?,
             r5,
         ]));
         v.extend(self.children(p.get("ChildItems"))?);
@@ -922,7 +926,7 @@ impl F<'_> {
         let mut v = self.group_head(e, &p, 4)?;
         let group = p.get("Group").map(txt).transpose()?.unwrap_or_else(|| "Vertical".into());
         // нет Group — «не задано» страницы формы конструктора 8.5, как у корня формы (`form.rs`, unset_group)
-        let unset = p.get("Group").is_none();
+        let unset = !self.v50 && p.get("Group").is_none();
         let (g2, g16, g17) = match group.as_str() {
             _ if unset => (1, 1, 0),
             "Vertical" => (0, 0, 0),
@@ -978,10 +982,10 @@ impl F<'_> {
     fn usual_group(&self, e: &El) -> R<Node> {
         let p = Props::new(e)?;
         let mut v = self.group_head(e, &p, 5)?;
-        let group = p.get("Group").map(txt).transpose()?.unwrap_or_else(|| "Vertical".into());
+        let group = p.get("Group").map(txt).transpose()?.unwrap_or_else(|| if self.v50 { "HorizontalIfPossible" } else { "Vertical" }.into());
         // нет Group и Representation — «не задано» обычной группы Конфигуратора 8.5: прежние места (1, 1, 2) и 2,
         // хвост 4 (`form_v59::UNSET_GROUP`, `UNSET_REPRESENTATION`; эталон 28.10.2026)
-        let unset = p.get("Group").is_none();
+        let unset = !self.v50 && p.get("Group").is_none();
         let (g1, g22, g27) = match group.as_str() {
             _ if unset => (1, 1, 2),
             "Vertical" => (0, 0, 0),
@@ -1023,7 +1027,7 @@ impl F<'_> {
             s(""),
             p.color(self.x, "BackColor")?,
             an(b10),
-            p.tok("ControlRepresentation", &[("Button", 1)], 0)?,
+            p.tok("ControlRepresentation", &[(if self.v50 { "Picture" } else { "Button" }, 1)], 0)?,
             p.b("Collapsed", "0")?,
             p.b("ShowLeftMargin", "1")?,
             p.ml("CollapsedRepresentationTitle")?,
@@ -1040,7 +1044,7 @@ impl F<'_> {
             an(b24),
             // выгрузка form.rs, вид 5: поле 25 — CurrentRowUse ("", DontUse), умолчание 2
             p.tok("CurrentRowUse", &[("DontUse", 1)], 2)?,
-            a("0"),
+            associated_table(self, p.get("AssociatedTableElementId"))?,
             an(g27),
             an(b28),
             a("0"),

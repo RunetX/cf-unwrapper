@@ -60,10 +60,13 @@ fn data_path(x: &Index, owner: &str, path: &[Node]) -> String {
     match last.list() {
         [Node::Atom(z), Node::Atom(id)] if z == "0" => match x.full.get(id) {
             Some(n) if n.starts_with(&format!("{owner}.")) => n.clone(),
-            // константа — по имени из любого владельца (ERP 2.5.22: ВидЦеныПлановойСтоимостиМатериаловРабот)
-            Some(n) if n.strip_prefix("Constant.").is_some_and(|c| !c.contains('.')) => n.clone(),
+            // Общие реквизиты и константы доступны по имени из любого владельца.
+            Some(n) if n.strip_prefix("Constant.").or_else(|| n.strip_prefix("CommonAttribute.")).is_some_and(|c| !c.contains('.')) => n.clone(),
             _ => path.iter().map(|p| format!("{}:{}", atom(p, &[0]), atom(p, &[1]))).collect::<Vec<_>>().join("/"),
         },
+        [Node::Atom(c)] if c == "0" && path.iter().all(|p| matches!(p.list(), [Node::Atom(z)] if z == "0")) => {
+            vec!["0"; path.len()].join("/")
+        }
         [Node::Atom(c)] if c.starts_with('-') => {
             let class = owner.split('.').next().unwrap_or_default();
             let names = super::standard::NAMES.iter().find(|(k, _)| *k == class).map(|(_, t)| *t).unwrap_or(&[]);

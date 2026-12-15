@@ -57,6 +57,7 @@ pub const CLASSES: &[(&str, &str, &str, &str)] = &[
     ("f2de87a8-64e5-45eb-a22d-b3aedab050e7", "CalculationRegister", "Регистры расчета", "Регистр расчета"),
     ("fcd3404e-1523-48ce-9bc0-ecdb822684a1", "BusinessProcess", "Бизнес-процессы", "Бизнес-процесс"),
     ("3e63355c-1378-4953-be9b-1deb5fb6bec5", "Task", "Задачи", "Задача"),
+    ("5274d9fc-9c3a-4a71-8f5e-a0db8ab23de5", "ExternalDataSource", "Внешние источники данных", "Внешний источник данных"),
     // нет в БП 3.0.171; GUID — по корню УТ 11.5.27 и ее выгрузке
     ("6e6dc072-b7ac-41e7-8f88-278d25b6da2a", "Bot", "Боты", "Бот"),
     ("bf3420b0-f6f9-41a0-b83a-fe9d4ab0b65d", "IntegrationService", "Сервисы интеграции", "Сервис интеграции"),
@@ -151,6 +152,9 @@ pub const SUBCLASSES: &[(&str, &str)] = &[
     ("e97c0570-251c-4566-b0f1-10686820f143", "AddressingAttribute"),
     // класс канала — дочерний класс сервиса интеграции (integ.dll FUN_1800f2470, коллекция записи — FUN_1800e0a60)
     ("acb7e81f-0637-4ebd-88ff-954ba075ae51", "IntegrationServiceChannel"),
+    ("e3403acd-1c95-421b-87e4-4dfa29d38b52", "Table"),
+    ("c7075688-01c1-41ba-bd1c-1023c8189079", "Field"),
+    ("17816ebc-4068-496e-adc4-8879945a832f", "Form"),
 ];
 
 /// Порядок и русские подписи вложенных групп, как в дереве Конфигуратора.
@@ -169,6 +173,8 @@ pub const SUBKINDS: &[(&str, &str)] = &[
     ("Operation", "Операции"),
     ("Parameter", "Параметры"),
     ("IntegrationServiceChannel", "Каналы"),
+    ("Table", "Таблицы"),
+    ("Field", "Поля"),
     ("Subsystem", "Подсистемы"),
     ("Form", "Формы"),
     ("Command", "Команды"),
@@ -205,6 +211,7 @@ pub fn own_role(class: &str, suffix: &str) -> Option<&'static str> {
         "ChartOfCalculationTypes" => &[("0", "ObjectModule"), ("1", "Help"), ("2", "Predefined"), ("3", "ManagerModule")],
         "BusinessProcess" => &[("5", "Help"), ("6", "ObjectModule"), ("7", "Flowchart"), ("8", "ManagerModule")],
         "Task" => &[("5", "Help"), ("6", "ObjectModule"), ("7", "ManagerModule")],
+        "Table" => &[("1", "ManagerModule"), ("2", "ObjectModule")],
         "SettingsStorage" => &[("8", "ManagerModule")],
         "Role" => &[("0", "Rights")],
         "Style" => &[("0", "Style")],
@@ -277,6 +284,8 @@ pub fn kind_ru(kind: &str) -> &str {
         "Operation" => "Операция",
         "Parameter" => "Параметр",
         "IntegrationServiceChannel" => "Канал сервиса интеграции",
+        "Table" => "Таблица",
+        "Field" => "Поле",
         "AccountingFlag" => "Признак учета",
         "ExtDimensionAccountingFlag" => "Признак учета субконто",
         "AddressingAttribute" => "Реквизит адресации",

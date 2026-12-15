@@ -674,6 +674,7 @@ fn drawing(b: &mut B, e: &El) -> R<(i64, Node)> {
         "Text" => 3,
         "Picture" => 5,
         "Comment" => 6,
+        "Group" => 8,
         "Chart" | "GanttChart" => 10,
         t => return Err(err(e, &format!("рисунок {t} не загружается"))),
     };
@@ -694,6 +695,7 @@ fn drawing(b: &mut B, e: &El) -> R<(i64, Node)> {
             "pictureSize" => size = Some(k.text()?),
             "pictureIndex" => pic = Some(num(k)?),
             "object" if kind == 10 => object = Some(k),
+            "nestedDrawing" if kind == 8 => {}
             n => return Err(err(k, &format!("{n} в рисунке не загружается"))),
         }
     }
@@ -752,7 +754,18 @@ fn drawing(b: &mut B, e: &El) -> R<(i64, Node)> {
     } else if size != "Stretch" || pic.is_some() {
         return Err(err(e, "картинка у рисунка не-картинки"));
     }
-    // диаграмма: `a8b97779-…,{{11},{диаграмма версии 75}}`
+    if kind == 8 {
+        // Вложенные рисунки следуют в порядке записи, без собственного zOrder.
+        let mut nested = Vec::new();
+        for child in e.all("nestedDrawing") {
+            let (child_id, node) = drawing(b, child)?;
+            b.max_id = b.max_id.max(child_id);
+            nested.push(node);
+        }
+        v.push(an(nested.len() as i64));
+        v.extend(nested);
+    }
+    // диаграмма: `a8b97779-…,{{11},{диаграмма версии 74 или 75}}`
     if kind == 10 {
         let o = object.ok_or_else(|| err(e, "диаграмма без <object>"))?;
         if ty == "GanttChart" {
@@ -769,12 +782,12 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
     if doc.name != "document" {
         return Err("корень не <document>".into());
     }
-    for (k, v) in NS {
+    for (k, v) in NS.iter().filter(|(k, _)| !x.xml220 || *k != "xmlns:pal") {
         if doc.attr(k) != Some(v) {
             return Err(format!("<document>: {k} не {v:?}"));
         }
     }
-    if doc.attrs.len() != NS.len() {
+    if doc.attrs.len() != NS.len() - usize::from(x.xml220) {
         return Err("<document>: лишние атрибуты".into());
     }
     let mut by: std::collections::HashMap<&str, Vec<&El>> = std::collections::HashMap::new();
@@ -945,7 +958,7 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
         None => None,
     };
     // группировки строк (vg) и колонок (hg) — одного вида (moxel FUN_1803ffb40); `g` Begin — вид начала 1
-    let groups = |tag: &str| -> R<Vec<Node>> {
+    let groups = |tag: &str| -> R<Vec<(Node, i64)>> {
         let mut gs = Vec::new();
         for g in get(tag) {
             let bb = num(g.req("b")?)?;
@@ -964,21 +977,29 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
                 Some(x) => return Err(err(x, "вид начала группировки не Begin")),
                 None => 0,
             };
-            gs.push((bb, e, t, o, begin));
+            let set = match g.child("columnsID") {
+                Some(i) if tag == "hg" => {
+                    let id = i.text()?;
+                    set_ids.iter().position(|x| *x == id).ok_or_else(|| err(i, "нет набора колонок"))? as i64
+                }
+                Some(i) => return Err(err(i, "набор колонок для группировки строк")),
+                None => -1,
+            };
+            gs.push((bb, e, t, o, begin, set));
         }
         // уровень — сколько предыдущих (в порядке XML) группировок содержат эту: так у всех 200 макетов выборки
         Ok(gs
             .iter()
             .enumerate()
-            .map(|(k, (bb, e, t, o, begin))| {
-                let level = gs[..k].iter().filter(|(b2, e2, ..)| b2 <= bb && e <= e2).count();
-                l(vec![an(*bb), an(*e), an(level as i64), t.clone(), an(*o), an(*begin)])
+            .map(|(k, (bb, e, t, o, begin, set))| {
+                let level = gs[..k].iter().filter(|(b2, e2, .., s)| s == set && b2 <= bb && e <= e2).count();
+                (l(vec![an(*bb), an(*e), an(level as i64), t.clone(), an(*o), an(*begin)]), *set)
             })
             .collect())
     };
     let vg = groups("vg")?;
     let hg = groups("hg")?;
-    let levels = vg.iter().map(|g| g.get(2).and_then(Node::atom).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) + 1).max();
+    let levels = vg.iter().map(|(g, _)| g.get(2).and_then(Node::atom).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) + 1).max();
     if one("vgLevels")?.map(num).transpose()? != levels {
         return Err("vgLevels не равно числу уровней группировок".into());
     }
@@ -1149,13 +1170,11 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
     }
     r.push(an(maxid.max(b.max_id)));
     r.extend(list(drawings));
-    r.push(an(vg.len() as i64)); // группировки строк: (группировка, -1)
-    for g in vg {
-        r.extend([g, a("-1")]);
-    }
-    r.push(an(hg.len() as i64)); // группировки колонок: (группировка, -1)
-    for g in hg {
-        r.extend([g, a("-1")]);
+    for groups in [vg, hg] {
+        r.push(an(groups.len() as i64));
+        for (g, set) in groups {
+            r.extend([g, an(set)]);
+        }
     }
     r.extend(list(vbreaks.into_iter().map(an).collect()));
     r.push(a("0")); // горизонтальные разрывы
@@ -1169,22 +1188,23 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
     r.extend([an(rr0), an(rr1), a("0"), a("0"), a("0"), a("0")]);
     r.extend(special.map(|k| an(k as i64)));
     r.extend(list(formats));
-    r.extend(list(fonts));
+    r.extend(list(if x.xml220 { fonts.into_iter().map(super::ui::font_83).collect() } else { fonts }));
     r.extend(list(b.fstrings.keys));
     r.extend(list(b.types.keys));
     r.extend(list(b.controls.keys));
     // цвета стиля отчета платформа хранит в таблице значением (RGB) и отдельной парой «номер — цвет стиля»
     const REPORT_RGB: &[(&str, &str)] = &[("-25", "12971252"), ("-26", "14217976"), ("-27", "15530491"), ("-28", "8765644")];
+    let color = |c| if x.xml220 { super::ui::color_83(c) } else { c };
     let mut restyle = vec![a("0")];
     let mut colors = Vec::new();
     for (k, c) in b.colors.keys.into_iter().enumerate() {
         let code = c.get(2).and_then(|v| v.get(0)).and_then(Node::atom).map(str::to_string);
         match REPORT_RGB.iter().find(|(s, _)| c.get(1).and_then(Node::atom) == Some("3") && code.as_deref() == Some(s)) {
             Some((_, rgb)) => {
-                colors.push(l(vec![a("4"), a("0"), l(vec![a(*rgb)]), a("0")]));
-                restyle.extend([an(k as i64), c]);
+                colors.push(color(l(vec![a("4"), a("0"), l(vec![a(*rgb)]), a("0")])));
+                restyle.extend([an(k as i64), color(c)]);
             }
-            None => colors.push(c),
+            None => colors.push(color(c)),
         }
     }
     restyle[0] = an(((restyle.len() - 1) / 2) as i64);
@@ -1205,7 +1225,7 @@ pub fn record(doc: &El, x: &Index) -> R<Rec> {
 /// Табличный документ в настройках реквизита формы (`<Settings xsi:type="mxl:SpreadsheetDocument">`, содержимое —
 /// `inner` без префикса `mxl:`) → `{8,1,12,…}` записи (как у макета; обратное `form_settings::moxel` выгрузки).
 pub fn form_settings(inner: &str, x: &Index) -> R<Node> {
-    let ns: String = NS.iter().map(|(k, v)| format!(" {k}=\"{v}\"")).collect();
+    let ns: String = NS.iter().filter(|(k, _)| !x.xml220 || *k != "xmlns:pal").map(|(k, v)| format!(" {k}=\"{v}\"")).collect();
     let doc = super::dom::parse(&format!("<document{ns}>{inner}</document>"))?;
     let Rec::Raw(b) = record(&doc, x)? else { return Err("запись табличного документа".into()) };
     let text = String::from_utf8(b[HEAD.len()..].to_vec()).map_err(|e| e.to_string())?;
@@ -1286,6 +1306,31 @@ fn print_settings(p: Option<&El>) -> R<Node> {
 mod tests {
     use super::*;
     use crate::xml::imp::dom::parse;
+
+    #[test]
+    fn grouped_drawing_and_alternate_columns_in_220() {
+        let idx = Index { xml220: true, ..Index::default() };
+        let id = "00000000-0000-0000-0000-000000000001";
+        let shape = "<formatIndex>0</formatIndex><beginRow>0</beginRow><beginRowOffset>0</beginRowOffset><endRow>0</endRow><endRowOffset>10</endRowOffset>\
+                     <beginColumn>1</beginColumn><beginColumnOffset>0</beginColumnOffset><endColumn>1</endColumn><endColumnOffset>10</endColumnOffset>\
+                     <autoSize>false</autoSize><pictureSize>Stretch</pictureSize>";
+        let inner = format!(
+            "<columns><size>2</size></columns><columns><id>{id}</id><size>3</size></columns>\
+             <drawing><drawingType>Group</drawingType><id>1</id>{shape}<zOrder>1</zOrder>\
+             <nestedDrawing><drawingType>Rectangle</drawingType><id>2</id>{shape}</nestedDrawing></drawing>\
+             <hg><b>0</b><e>1</e></hg><hg><columnsID>{id}</columnsID><b>0</b><e>1</e></hg>"
+        );
+        let n = form_settings(&inner, &idx).unwrap();
+        let raw = crate::brace::write(&n).unwrap().replace("\r\n", "");
+        assert!(raw.contains("{3,3,{-1}}"), "{raw}");
+        assert!(raw.contains("{0,1,0,{1,0},0,0},-1,{0,1,0,{1,0},0,0},0"), "{raw}");
+        let xml = crate::xml::mxl::body(&n, &|_, _| None).unwrap();
+        assert_eq!(xml.matches("<hg>").count(), 2, "{xml}");
+        assert!(xml.contains(&format!("<columnsID>{id}</columnsID>")));
+        assert_eq!(xml.matches("<zOrder>").count(), 1);
+        assert!(xml.contains("<nestedDrawing>") && xml.contains("<id>2</id>"));
+        assert!(form_settings(&inner.replace("<columnsID>", "<columnsID>bad"), &idx).is_err());
+    }
 
     #[test]
     fn formats_numbered_by_record_order_and_groups_levels() {

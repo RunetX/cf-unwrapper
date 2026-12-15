@@ -169,6 +169,11 @@ impl Format {
                     continue;
                 }
                 if let Kind::Insert { value, unless, before } = &r.kind {
+                    // Элемент Table в MetaDataObject описывает внешнюю таблицу.
+                    // Чередование строк — свойство только таблицы формы.
+                    if e.tag == "Table" && r.tag == "UseAlternationRowColor" && doc.root.is_some_and(|root| doc.tag(root) == "MetaDataObject") {
+                        continue;
+                    }
                     // правило вставки относится к родителю: `i` — открытие родителя с детьми
                     if e.close.is_none() || !r.parents.iter().any(|p| doc.is(i, p)) {
                         continue;
@@ -180,6 +185,13 @@ impl Format {
                     let at = kids.iter().copied().find(|&k| before.iter().any(|b| doc.tag(k) == b)).or(e.close).unwrap();
                     let indent: String = lines[i].chars().take_while(|c| *c == '\t').collect();
                     inserts.push((at, format!("{indent}\t<{0}>{value}</{0}>{eol}", r.tag)));
+                    continue;
+                }
+                // Цвета стиля существовали и в 2.20. Правило Color = auto
+                // относится к значениям перечислений, добавленным в 8.5.
+                if e.tag == "Color" && r.tag == "Color" && self.version == "2.20" && r.parents.is_empty()
+                    && matches!(&r.kind, Kind::Absent(vals) if vals == &["auto"])
+                    && doc.root.is_some_and(|root| doc.tag(root) == "Style") {
                     continue;
                 }
                 if e.tag != r.tag || !r.parents.is_empty() && !r.parents.iter().any(|p| doc.under(i, p)) {
@@ -364,6 +376,25 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml220_color_rule_does_not_erase_style_colors() {
+        let fmt = Format::parse("version 2.20\nabsent Color = auto\n").unwrap();
+        let down = |s: &str| fmt.down(std::path::Path::new("sample.xml"), s.as_bytes()).map(|v| String::from_utf8(v).unwrap());
+        let style = "<Style>\n\t<Color>#113377</Color>\n</Style>";
+        assert_eq!(down(style).unwrap(), style);
+        assert!(!down("<EnumValue>\n\t<Color>auto</Color>\n</EnumValue>").unwrap().contains("Color"));
+        assert!(down("<EnumValue>\n\t<Color>#113377</Color>\n</EnumValue>").is_err());
+    }
+
+    #[test]
+    fn table_control_defaults_do_not_change_external_table_metadata() {
+        let fmt = Format::parse("version 2.20\ninsert UseAlternationRowColor in Table = true unless UseAlternationRowColorBWA before ChildItems\n").unwrap();
+        let down = |src: &str| String::from_utf8(fmt.down(std::path::Path::new("item.xml"), src.as_bytes()).unwrap()).unwrap();
+        let md = "<MetaDataObject>\n\t<Table>\n\t\t<Properties/>\n\t</Table>\n</MetaDataObject>";
+        assert_eq!(down(md), md);
+        assert!(down("<Form>\n\t<Table>\n\t\t<ChildItems/>\n\t</Table>\n</Form>").contains("<UseAlternationRowColor>true</UseAlternationRowColor>"));
+    }
 
     #[test]
     fn rules() {

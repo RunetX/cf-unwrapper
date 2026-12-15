@@ -13,12 +13,25 @@ const ROWS_PANEL: &str = "ПанельДействийВыделенныхСтр
 mod tests {
     use super::*;
     #[test]
+    fn calendar_limits_are_independent_of_stretch() {
+        let x = Index { xml220: true, ..Default::default() };
+        let read = |_: &str| -> Result<Vec<u8>, String> { Err(String::new()) };
+        let f = F { v50: false, x: &x, attrs: Default::default(), main: None, cmds: Default::default(), items: Default::default(),
+            referenced: Default::default(), read: &read, used: Default::default(), lists: Default::default(), list_req: Default::default() };
+        let e = crate::xml::imp::dom::parse("<CalendarField><MaxWidth>12</MaxWidth><AutoMaxHeight>false</AutoMaxHeight><MaxHeight>15</MaxHeight><HorizontalStretch>false</HorizontalStretch><SelectionMode>Interval</SelectionMode></CalendarField>").unwrap();
+        let (_, n) = f.calendar_sub(&Props::new(&e).unwrap()).unwrap();
+        let values = |k: usize| n.get(k).and_then(Node::atom).unwrap();
+        assert_eq!([3, 4, 5, 19, 20, 22, 23].map(values), ["0", "1", "2", "1", "12", "0", "15"]);
+        assert!(e.unread().is_none());
+    }
+
+    #[test]
     fn autofill_hint_does_not_overwrite_keyboard_return_key() {
         // Independent slots verified against platform-created records. Writing
         // Email=16 into slot 61 makes the platform reject the entire CFE export.
         let x=Index::default();
         let read=|_:&str|->Result<Vec<u8>,String>{Err(String::new())};
-        let f=F {x:&x,attrs:Default::default(),main:None,cmds:Default::default(),items:Default::default(),referenced:Default::default(),read:&read,used:Default::default(),lists:Default::default(),list_req:Default::default()};
+        let f=F {v50:false,x:&x,attrs:Default::default(),main:None,cmds:Default::default(),items:Default::default(),referenced:Default::default(),read:&read,used:Default::default(),lists:Default::default(),list_req:Default::default()};
         let e=crate::xml::imp::dom::parse("<InputField><SpecialTextInputMode>Email</SpecialTextInputMode><AutofillHint>Email</AutofillHint><OnScreenKeyboardReturnKeyText>Send</OnScreenKeyboardReturnKeyText></InputField>").unwrap();
         let p=Props::new(&e).unwrap();
         let (_,n)=f.input_sub(&e,&p).unwrap();
@@ -106,7 +119,7 @@ impl F<'_> {
             "GraphicalSchemaField" => self.schema_sub(&p)?,
             "ChartField" => self.chart_sub(&p)?,
             "GanttChartField" => self.gantt_sub(&p)?,
-            "PeriodField" => period_sub()?,
+            "PeriodField" => self.period_sub(&p)?,
             t => return Err(err(e, &format!("свойства поля {t} пока не загружаются"))),
         };
         v.extend([
@@ -193,7 +206,6 @@ impl F<'_> {
                 }
                 v.extend([a("1"), tn]);
             }
-            None if tag == "GanttChartField" => return Err(err(e, "нет <Table> поля диаграммы Ганта")),
             None => v.push(a("0")),
         }
         v.extend([
@@ -396,6 +408,10 @@ impl F<'_> {
                     ("0", l(vec![s("U")]), a(ty.0.clone()), a(id))
                 }
                 // вид счета: Active 0, Passive 1, ActivePassive 2 (обратное `value` выгрузки)
+                "ent:ComparisonType" => {
+                    let k = token(value, &[("Equal", 0), ("InList", 11)])?;
+                    ("1", l(vec![s("#"), a("b1b064f3-ae38-49bf-8c6d-390c65fd94af"), k]), zero(), zero())
+                }
                 "ent:AccountType" => {
                     let k = ["Active", "Passive", "ActivePassive"].iter().position(|x| *x == t).ok_or_else(|| err(value, &format!("вид счета {t:?}")))?;
                     ("1", l(vec![s("#"), a("872f7198-7083-4e3e-b57e-a2a9802c769e"), an(k)]), zero(), zero())
@@ -418,7 +434,7 @@ impl F<'_> {
             p.num("ColumnsCount", "0")?,
             p.color(self.x, "TextColor")?,
             p.font(self.x, "Font")?,
-            color_auto(),
+            p.color(self.x, "BorderColor")?,
             p.num("ItemHeight", "0")?,
             p.tok("RadioButtonType", &[("Auto", 0), ("RadioButtons", 1), ("Tumbler", 2)], 0)?,
             color_auto(),
@@ -582,49 +598,33 @@ impl F<'_> {
         Ok((|n| n == "OnChange", l(v)))
     }
 
-    /// Свойства поля календаря (версия 6); обратное выгрузке (вид 8). Поля 3 и 19 выгрузка знает только оба 1 или оба
-    /// 0 (AutoMaxWidth и HorizontalStretch false, какое какое — не установлено) — иное отказ.
-    // Поля 3 и 19 — AutoMaxWidth и HorizontalStretch в неизвестном порядке; загрузка принимает только сочетания, где
-    // порядок не важен (оба по умолчанию — 1, оба false — 0), как и выгрузка — значит, правило не зависит от эталона.
+    /// Свойства поля календаря (версия 6), вид 8.
     fn calendar_sub(&self, p: &Props) -> R<(fn(&str) -> bool, Node)> {
-        let pair = match (p.get("AutoMaxWidth").map(boolean).transpose()?, p.get("HorizontalStretch").map(boolean).transpose()?) {
-            (None, None) => "1",
-            (Some(false), Some(false))
-                if p.get("SelectionMode").is_none()
-                    && p.get("ShowCurrentDate").is_none()
-                    && p.get("ShowMonthsPanel").is_none()
-                    && p.get("WidthInMonths").is_none()
-                    && p.get("HeightInMonths").is_none() =>
-            {
-                "0"
-            }
-            _ => return Err("AutoMaxWidth и HorizontalStretch календаря: сочетание не выведено".into()),
-        };
         let v = vec![
             a("6"),
             p.num("Width", "16")?,
             p.num("Height", "9")?,
-            a(pair),
-            a("1"),
+            p.b("HorizontalStretch", "1")?,
+            p.b("VerticalStretch", "1")?,
             p.tok("SelectionMode", &[("Interval", 2)], 0)?,
             p.b("ShowCurrentDate", "1")?,
             a("1"),
             a("00010101000000"),
             a("00010101000000"),
-            font_auto(),
-            color_auto(),
+            p.font(self.x, "Font")?,
+            p.color(self.x, "BorderColor")?,
             a("0"),
             a("0"),
             events_where(p.get("Events"), &|n| n != "OnChange", &|n| item_event("CalendarField", n))?,
             p.b("ShowMonthsPanel", "0")?,
             p.num("WidthInMonths", "1")?,
             p.num("HeightInMonths", "1")?,
-            border(None, 1)?,
-            a(pair),
+            border(p.get("Border"), 1)?,
+            p.b("AutoMaxWidth", "1")?,
+            p.num("MaxWidth", "0")?,
             a("0"),
-            a("0"),
-            a("1"),
-            a("0"),
+            p.b("AutoMaxHeight", "1")?,
+            p.num("MaxHeight", "0")?,
         ];
         Ok((|n| n == "OnChange", l(v)))
     }
@@ -659,10 +659,43 @@ impl F<'_> {
         Ok((|_| false, l(v)))
     }
 
-    /// Свойства поля планировщика (версия 1); обратное выгрузке (вид 19): прочие поля постоянны (одно поле в БП).
+    /// Свойства поля периода (версия 2, вид 18).
+    fn period_sub(&self, p: &Props) -> R<(fn(&str) -> bool, Node)> {
+        let v = vec![
+            a("2"),
+            p.num("Width", "0")?,
+            p.num("Height", "0")?,
+            p.font(self.x, "Font")?,
+            p.color(self.x, "BorderColor")?,
+            events_where(p.get("Events"), &|n| n != "OnChange", &|n| item_event("PeriodField", n))?,
+            p.b("HorizontalStretch", "1")?,
+            p.b("VerticalStretch", "1")?,
+            border(p.get("Border"), 1)?,
+            p.b("AutoMaxWidth", "1")?,
+            p.num("MaxWidth", "0")?,
+            p.num("MinWidth", "0")?,
+            p.b("AutoMaxHeight", "1")?,
+            p.num("MaxHeight", "0")?,
+        ];
+        Ok((|n| n == "OnChange", l(v)))
+    }
+
+    /// Поле планировщика версии 1. OnChange хранится в общем списке событий поля.
     fn planner_sub(p: &Props) -> R<(fn(&str) -> bool, Node)> {
-        let v = vec![a("1"), a("50"), a("10"), a("1"), a("1"), a("0"), a("0"), events(p.get("Events"), &|n| item_event("PlannerField", n))?, a("0"), a("0"), a("0")];
-        Ok((|_| false, l(v)))
+        let v = vec![
+            a("1"),
+            p.num("Width", "50")?,
+            p.num("Height", "10")?,
+            p.b("HorizontalStretch", "1")?,
+            p.b("VerticalStretch", "1")?,
+            p.b("EnableStartDrag", "0")?,
+            p.b("EnableDrag", "0")?,
+            events_where(p.get("Events"), &|n| n != "OnChange", &|n| item_event("PlannerField", n))?,
+            p.b("TimeScaleItemHyperlink", "0")?,
+            p.b("DimensionItemHyperlink", "0")?,
+            p.b("WrappedTimeScaleHeaderHyperlink", "0")?,
+        ];
+        Ok((|n| n == "OnChange", l(v)))
     }
 
     /// Свойства полосы регулирования (версия 2); обратное выгрузке (вид 10); событий у вида нет.
@@ -677,10 +710,10 @@ impl F<'_> {
             p.num("MinValue", "0")?,
             p.num("MaxValue", "100")?,
             p.num("Step", "1")?,
-            p.tok("Orientation", &[("Horizontal", 0)], 0)?,
+            p.tok("Orientation", &[("Horizontal", 0), ("Vertical", 1)], 0)?,
             p.num("LargeStep", "10")?,
             p.num("MarkingStep", "5")?,
-            p.tok("MarkingAppearance", &[("TopLeft", 1), ("BottomRight", 2)], 2)?,
+            p.tok("MarkingAppearance", &[("TopLeft", 1), ("BottomRight", 2), ("BothSides", 3)], 2)?,
             p.color(self.x, "BorderColor")?,
             p.b("AutoMaxWidth", "1")?,
             p.num("MaxWidth", "0")?,
@@ -848,13 +881,14 @@ impl F<'_> {
 
     /// Свойства флажка (версия 13).
     fn check_sub(&self, p: &Props) -> R<(fn(&str) -> bool, Node)> {
+        let auto = self.v50 && p.get("CheckBoxType").map(txt).transpose()?.as_deref() == Some("Auto");
         let v = vec![
             // раскладка флажка (вид 13, версия 13)
             a("13"),
             p.b("ThreeState", "0")?,
             p.color(self.x, "BorderColor")?,
             p.color(self.x, "BackColor")?,
-            p.tok("CheckBoxType", &[("Switcher", 0), ("CheckBox", 1), ("Tumbler", 2)], 0)?,
+            if auto { a("0") } else { p.tok("CheckBoxType", &[("Switcher", 0), ("CheckBox", 1), ("Tumbler", 2)], 0)? },
             p.ml("EditFormat")?,
             p.color(self.x, "TextColor")?,
             p.font(self.x, "Font")?,
@@ -862,7 +896,7 @@ impl F<'_> {
             p.num("ItemWidth", "0")?,
             p.num("ItemHeight", "0")?,
             p.tri("EqualItemsWidth")?,
-            p.tok("CheckBoxType", &[("CheckBox", 1), ("Tumbler", 2), ("Switcher", 3)], 0)?,
+            if auto { a("0") } else { p.tok("CheckBoxType", &[("CheckBox", 1), ("Tumbler", 2), ("Switcher", 3)], 0)? },
             a("0"),
             a("2"),
         ];
@@ -1003,7 +1037,7 @@ impl F<'_> {
             p.tok("AutoShowOpenButtonMode", &[("Always", 1), ("FilledOnly", 2)], 0)?,
             p.tok("AutoCorrectionOnTextInput", &[("DontUse", 2)], 0)?,
             p.tok("SpellCheckingOnTextInput", &[("DontUse", 2)], 0)?,
-            a("0"),
+            p.tok("AutoCapitalizationOnTextInput", &[("None", 1)], 0)?,
             p.tok("SpecialTextInputMode", super::platform::SPECIAL_TEXT_INPUT_MODE, 0)?,
             p.get("OnScreenKeyboardReturnKeyText").map(|e|token_of(e,crate::xml::form::KEYBOARD_RETURN)).unwrap_or_else(||Ok(a("0")))?,
             self.multiple_values(p)?,
@@ -1018,14 +1052,6 @@ impl F<'_> {
         ];
         Ok((|n| n == "OnChange", l(v)))
     }
-}
-
-/// Свойства поля периода (версия 2): обратное выгрузке (вид 18) — свойств вида в XML нет; шрифт и цвет — по
-/// умолчанию (выгрузка сверяет их старые версии `{7,3,0,1,100}`, `{3,4,{0}}`), прочие поля постоянны.
-fn period_sub() -> R<(fn(&str) -> bool, Node)> {
-    let mut v = vec![a("2"), a("0"), a("0"), font_auto(), color_auto()];
-    v.extend(crate::brace::parse("{{0,1,0},1,1,{3,0,{0},1,1,0,48312c09-257f-4b29-b280-284dd89efc1e},1,0,0,1,0}")?.list().iter().cloned());
-    Ok((|_| false, l(v)))
 }
 
 /// Панель действий выделенных строк поля (группа вида 10 без id; имя — от имени поля).

@@ -94,6 +94,8 @@ const SYSTEM_ENUMS: &[(&str, &str, &[&str])] = &[
 /// Функции языка запросов (имя в верхнем регистре): тип результата (`Some(i)` — тип аргумента `i`, `None` —
 /// примитив) и число аргументов от и до (справка платформы shquery_ru.hbk: страницы функций и агрегатных функций).
 const FUNCS: &[(&str, Option<usize>, usize, usize)] = &[
+    ("АВТОНОМЕРЗАПИСИ", None, 0, 0),
+    ("RECORDAUTONUMBER", None, 0, 0),
     ("ЕСТЬNULL", Some(0), 2, 2),
     ("ISNULL", Some(0), 2, 2),
     ("МАКСИМУМ", Some(0), 1, 1),
@@ -202,7 +204,7 @@ impl Ck<'_> {
             }
             return match self.m.object(&format!("{c}.{}", t.path[1])) {
                 Some(obj) => Ok(vec![Ty::Ref(obj)]),
-                None => Err(missing(&format!("тип {}", t.path.join(".")))),
+                None => Err(absent(&format!("тип {}", t.path.join(".")))),
             };
         }
         if t.path.len() == 1 && ["Дата", "Date"].iter().any(|p| eq(p, &t.path[0])) {
@@ -275,6 +277,7 @@ impl Ck<'_> {
     }
 
     fn path(&self, p: &[String], sc: &Scope) -> R<Option<Vec<Ty>>> {
+        let p = if p.len() >= 2 && p[0].is_empty() { &p[1..] } else { p };
         let mut s = Some(sc);
         while let Some(c) = s {
             if let Some((_, src, _)) = c.srcs.iter().find(|(a, ..)| a.as_deref().is_some_and(|a| eq(a, &p[0]))) {
@@ -292,6 +295,15 @@ impl Ck<'_> {
                 return self.walk(t, &p[2..], p);
             }
             s = c.outer;
+        }
+        // В пакете без ИЗ допустимо явное обращение к ранее созданной
+        // временной таблице, например КОЛИЧЕСТВО(Итоги.Ссылка).
+        if sc.srcs.is_empty() && p.len() >= 2 {
+            if let Some((_, fields)) = self.temps.iter().find(|(name, _)| eq(name, &p[0])) {
+                let src = Src::Derived(fields.clone());
+                let t = self.src_field(&src, &p[1])?.ok_or_else(|| gone(&src, &format!("поле {}", p.join("."))))?;
+                return self.walk(t, &p[2..], p);
+            }
         }
         // таблица полным именем — только источник без псевдонима (справка: «Псевдонимы источников данных»)
         if let (true, Some(c)) = (p.len() >= 3, class_en(&p[0])) {
@@ -667,13 +679,28 @@ impl Ck<'_> {
         }
         let mut outs = Vec::new();
         for f in &s.fields {
+            if matches!(&f.expr, Expr::Star(p) if p.is_empty()) {
+                // Состав временных таблиц уже получен из предыдущих запросов пакета.
+                if !sc.srcs.is_empty() && sc.srcs.iter().all(|(_, src, _)| matches!(src, Src::Derived(_))) {
+                    for (_, src, _) in &sc.srcs {
+                        if let Src::Derived(cols) = src {
+                            outs.extend(cols.iter().cloned());
+                        }
+                    }
+                    continue;
+                }
+                if s.into.is_some() {
+                    return Err("ВЫБРАТЬ * ПОМЕСТИТЬ: состав полей источника не выведен".into());
+                }
+            }
             let t = match &f.expr {
                 Expr::Nested(p, fs) => self.nested(p, fs, &sc)?,
                 e => self.expr(e, &sc)?,
             };
             // имя без псевдонима (names.rs): у `Поле` и `Источник.Поле` — имя поля, `&Имя` — имя параметра, `Т.ТЧ.(…)` —
             // табличная часть (имена сравниваются без учета регистра); у прочих выражений не выведено (пустое)
-            let src = |a: &str| sc.srcs.iter().any(|(x, ..)| x.as_deref().is_some_and(|x| eq(x, a)));
+            let src = |a: &str| sc.srcs.iter().any(|(x, ..)| x.as_deref().is_some_and(|x| eq(x, a)))
+                || (sc.srcs.is_empty() && self.temps.iter().any(|(n, _)| eq(n, a)));
             let name = f.alias.clone().or_else(|| match super::names::unnamed(&f.expr) {
                 super::names::Unnamed::Field(p) if p.len() == 1 || (p.len() == 2 && src(&p[0])) => p.last().cloned(),
                 super::names::Unnamed::Fixed(n) => Some(n.to_string()),
@@ -783,7 +810,6 @@ pub fn check_parts(m: &dyn Meta, b: &Batch) -> R<Vec<Out>> {
         }
         last = ck.query_parts(q, None)?;
         if let Some(t) = q.parts.first().and_then(|p| p.into.clone()) {
-            star_all(q)?;
             ck.temps.push((t, last.first().cloned().unwrap_or_default()));
         }
     }
@@ -822,6 +848,24 @@ mod tests {
         fn value(&self, obj: &str, name: &str) -> bool {
             obj == "Enum.Виды" && name == "Первый"
         }
+    }
+
+    #[test]
+    fn implicit_temp_table_requires_existing_field() {
+        let prefix = "ВЫБРАТЬ Б.Город КАК Адрес ПОМЕСТИТЬ ВТ ИЗ Справочник.Банки КАК Б; ";
+        let check_tail = |tail: &str| check(&M, &parse(&format!("{prefix}{tail}")).unwrap());
+        assert!(check_tail("ВЫБРАТЬ КОЛИЧЕСТВО(вт.Адрес) КАК Количество").is_ok());
+        assert!(check_tail("ВЫБРАТЬ ВТ.Адрес ПОМЕСТИТЬ Т; ВЫБРАТЬ Т.Адрес ИЗ Т").is_ok());
+        assert!(check_tail("ВЫБРАТЬ КОЛИЧЕСТВО(ВТ.Нет) КАК Количество").is_err());
+        assert!(check_tail("ВЫБРАТЬ КОЛИЧЕСТВО(Неизвестная.Адрес) КАК Количество").is_err());
+    }
+
+    #[test]
+    fn derived_star_keeps_types() {
+        let prefix = "ВЫБРАТЬ Б.Город КАК Адрес ПОМЕСТИТЬ ВТ ИЗ Справочник.Банки КАК Б; ВЫБРАТЬ * ПОМЕСТИТЬ ВТ2 ИЗ ВТ; ";
+        let run = |tail: &str| check(&M, &parse(&format!("{prefix}{tail}")).unwrap());
+        assert!(run("ВЫБРАТЬ ВТ2.Адрес.Наименование ИЗ ВТ2").is_ok());
+        assert!(run("ВЫБРАТЬ ВТ2.НесуществующееПоле ИЗ ВТ2").is_err());
     }
 
     #[test]

@@ -27,13 +27,8 @@ fn check_root(doc: &El, ty: &str) -> Result<(), String> {
     if doc.name != "PredefinedData" {
         return Err("корень не <PredefinedData>".into());
     }
-    for (k, v) in NS.iter().copied().chain([("xsi:type", ty)]) {
-        if doc.attr(k) != Some(v) {
-            return Err(format!("<PredefinedData>: {k} не {v:?}"));
-        }
-    }
-    if doc.attrs.len() != NS.len() + 1 {
-        return Err("<PredefinedData>: лишние атрибуты".into());
+    if !doc.schema(NS.iter().copied().chain([("xsi:type", ty)])) {
+        return Err("<PredefinedData>: неверные атрибуты или версия".into());
     }
     Ok(())
 }

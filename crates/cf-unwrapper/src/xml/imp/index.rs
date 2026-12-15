@@ -7,6 +7,8 @@ use std::path::Path;
 
 #[derive(Default)]
 pub struct Index {
+    /// Формат выгрузки 8.3.27. Не зависит от режима совместимости конфигурации.
+    pub xml220: bool,
     /// `Catalog.Валюты`, `Catalog.Валюты.Attribute.Курс`, `Catalog.Валюты.Form.ФормаЭлемента` → uuid
     pub full: HashMap<String, String>,
     /// `CatalogRef.Валюты` → (TypeId, ValueId) из GeneratedType
@@ -21,7 +23,7 @@ pub struct Index {
     pub root: (String, String),
     /// Ведущие измерения регистра сведений по порядку: `InformationRegister.X` → имена (команды `OpenByValue.<измерение>`).
     pub masters: HashMap<String, Vec<String>>,
-    /// Объекты верхнего уровня: `Catalog.Банки` → свойства и подчиненные по порядку (поля основной таблицы
+    /// Объекты верхнего уровня и внешние таблицы: `Catalog.Банки` → свойства и подчиненные по порядку (поля основной таблицы
     /// динамического списка).
     pub objects: HashMap<String, Obj>,
     /// Общие реквизиты: имя, AutoUse и состав (`Catalog.Банки` → `Use`/`DontUse`/`Auto`).
@@ -33,6 +35,8 @@ pub struct Index {
     pub password: std::collections::HashSet<String>,
     /// Те же элементы полными путями (`ExchangePlan.X.Attribute.Пароль`).
     pub password_full: std::collections::HashSet<String>,
+    /// Реквизиты со строкой неограниченной длины (квалификатор Length = 0).
+    pub unlimited_strings: std::collections::HashSet<String>,
     /// Графы журнала: `DocumentJournal.X.Column.Y` → реквизиты документов `<References>` по порядку.
     pub column_refs: HashMap<String, Vec<String>>,
     /// Измерения и ресурсы с `<Balance>false</Balance>` (регистр бухгалтерии): полные имена.
@@ -71,6 +75,7 @@ impl Index {
     /// То же по файлам из `read` (путь от корня выгрузки через `/`): выгрузка в памяти `xml::index_files`.
     pub fn build_from(conf: &El, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Index, String> {
         let mut x = Index::default();
+        x.xml220 = conf.peek_attr("version") == Some("2.20");
         let cobj = conf.child("Configuration").ok_or("Configuration.xml: нет <Configuration>")?;
         // uuid конфигурации: ссылки `urn:form:md:…:<uuid>` в словаре формы отчета
         if let Some(id) = cobj.peek_attr("uuid") {
@@ -110,6 +115,9 @@ impl Index {
         let full = if full == class { format!("{class}.{name}") } else { full.to_string() };
         let read = |rel: &str| read_bytes(rel).and_then(|b| dom::parse(std::str::from_utf8(&b).ok()?).ok());
         let Some(d) = read(&format!("{base}/{name}.xml")) else { return };
+        if class == "ExternalDataProcessor" {
+            self.xml220 = d.peek_attr("version") == Some("2.20");
+        }
         let Some(obj) = d.child(class) else { return };
         if let Some(id) = obj.attr("uuid") {
             self.full.insert(full.clone(), id.to_string());
@@ -126,7 +134,7 @@ impl Index {
                 }
             }
         }
-        if full == format!("{class}.{name}") {
+        if class == "Table" || full == format!("{class}.{name}") {
             self.object_info(class, obj, &full);
         }
         let own = format!("{base}/{name}");
@@ -147,11 +155,15 @@ impl Index {
                     "Form" => "Forms",
                     "Template" => "Templates",
                     "Subsystem" => "Subsystems",
+                    "Table" if class == "ExternalDataSource" => "Tables",
                     _ => continue,
                 };
                 let f = format!("{full}.{}.{n}", e.name);
-                if e.name == "Subsystem" {
-                    self.object(read_bytes, "Subsystem", &n, &format!("{own}/{sub}"), &f);
+                if !super::super::safe_name(&n) {
+                    continue;
+                }
+                if matches!(e.name.as_str(), "Subsystem" | "Table") {
+                    self.object(read_bytes, &e.name, &n, &format!("{own}/{sub}"), &f);
                 } else if let Some(id) = read(&format!("{own}/{sub}/{n}.xml")).and_then(|d| d.child(&e.name).and_then(|o| o.attr("uuid").map(str::to_string))) {
                     self.full.insert(f, id);
                 }
@@ -217,6 +229,9 @@ impl Index {
                 self.children(sub, &f);
             }
             if let Some(t) = e.child("Properties").and_then(|p| p.child("Type")) {
+                if t.child("v8:StringQualifiers").and_then(|q| q.child("v8:Length")).and_then(|v| v.text().ok()).as_deref() == Some("0") {
+                    self.unlimited_strings.insert(f.clone());
+                }
                 self.attr_types.insert(f.clone(), t.all("v8:Type").filter_map(|c| c.text().ok()).collect());
                 self.type_sets(&f, t);
             }

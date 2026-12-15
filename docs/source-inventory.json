@@ -170,6 +170,11 @@
       "source_sha256": "75ecf4bd96d7ba07a98065b4329497bb040f49e810777d0352217801c6a027f4"
     },
     {
+      "path": "crates/cf-unwrapper/src/xml/eds.rs",
+      "sha256": "993ea017445a70010e632ec34ccea609221d6ef80f05c55c7b4f774c2edb337f",
+      "origin": "Authored in cf-unwrapper for external data source export, 2026-12-15. No embedded payload."
+    },
+    {
       "path": "crates/cf-unwrapper/src/xml/events_table.rs",
       "sha256": "a2f37e6de65e94220c47a1dfbca4b7728a5f0f6c948f1f204157ffc83e81c4b5",
       "source_path": "src/xml/events_table.rs",
@@ -276,6 +281,11 @@
       "sha256": "cde6f5b063d2cbb823042c7f04c269a51c5f8161cb79c592810f123e846a6890",
       "source_path": "src/xml/imp/dom.rs",
       "source_sha256": "cde6f5b063d2cbb823042c7f04c269a51c5f8161cb79c592810f123e846a6890"
+    },
+    {
+      "path": "crates/cf-unwrapper/src/xml/imp/eds.rs",
+      "sha256": "1d11e853d9115aa9115e8184ed630b13030db7b0d8fcf470d5fd7b02fc819ccd",
+      "origin": "Authored in cf-unwrapper for external data source import, 2026-12-15. No embedded payload."
     },
     {
       "path": "crates/cf-unwrapper/src/xml/imp/ext.rs",
@@ -732,6 +742,11 @@
       "sha256": "94e2f58225c01cd149fe7d219819a2daf2e048941c90d7e2fc34c4c4cf6d11f7",
       "source_path": "src/xml/standard.rs",
       "source_sha256": "94e2f58225c01cd149fe7d219819a2daf2e048941c90d7e2fc34c4c4cf6d11f7"
+    },
+    {
+      "path": "crates/cf-unwrapper/src/xml/suppliers.rs",
+      "sha256": "3fcf45905163e82201193e2dbc113bab9805d006bb6e00754f6734770243e413",
+      "origin": "Authored in cf-unwrapper for embedded supplier configurations, 2026-12-15. No embedded payload."
     },
     {
       "path": "crates/cf-unwrapper/src/xml/ui.rs",

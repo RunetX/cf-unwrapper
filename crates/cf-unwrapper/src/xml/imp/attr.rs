@@ -62,8 +62,11 @@ pub fn path(x: &Index, owner: &str, dp: &str, at: &El) -> Result<Vec<Node>, Stri
     if dp.starts_with("0:") {
         return dp.split('/').map(|p| p.strip_prefix("0:").filter(|g| is_guid(g)).map(|g| l(vec![a("0"), a(g)])).ok_or_else(err)).collect();
     }
-    // константа из любого владельца — `{0,<uuid>}` (обратное `data_path` выгрузки)
-    if dp.strip_prefix("Constant.").is_some_and(|c| !c.contains('.')) && !dp.starts_with(&format!("{owner}.")) {
+    if dp.split('/').all(|p| p == "0") {
+        return Ok(dp.split('/').map(|_| l(vec![a("0")])).collect());
+    }
+    // Общий реквизит или константа из любого владельца.
+    if dp.strip_prefix("Constant.").or_else(|| dp.strip_prefix("CommonAttribute.")).is_some_and(|c| !c.contains('.')) && !dp.starts_with(&format!("{owner}.")) {
         return Ok(vec![l(vec![a("0"), a(x.id(dp).ok_or_else(err)?)])]);
     }
     let rest = dp.strip_prefix(owner).and_then(|r| r.strip_prefix('.')).ok_or_else(err)?;
@@ -225,4 +228,20 @@ pub(super) fn design_time_ref(x: &Index, t: &str) -> Option<Node> {
         x.predefined.get(t)?.clone()
     };
     r(ty, &id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn common_and_unbound_field_paths() {
+        let id = "33333333-3333-3333-3333-333333333333";
+        let mut x = Index::default();
+        x.full.insert("CommonAttribute.Раздел".into(), id.into());
+        let p = |name| path(&x, "Document.Заявка", name, &El::leaf("DataPath", name));
+        assert_eq!(p("CommonAttribute.Раздел").unwrap(), [l(vec![a("0"), a(id)])]);
+        assert_eq!(p("0/0").unwrap(), [l(vec![a("0")]), l(vec![a("0")])]);
+        assert!(p("0/ссылка").is_err());
+        assert!(p("CommonAttribute.Несуществующий").is_err());
+    }
 }

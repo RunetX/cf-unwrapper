@@ -2,7 +2,7 @@
 
 See the [project overview](../README.md) and [contribution guide](../CONTRIBUTING.md). Run the shell commands below from the repository root; CLI examples assume the executable is on `PATH`.
 
-Standalone Rust engine for 1C container files and XML exports. The workspace has a format library (`cf-unwrapper`, imported as `cf_unwrapper`) and a file CLI (`cf-unwrapper-cli`, binary `cf-unwrapper`). It requires Rust stable and no installed 1C platform. The library's only external runtime dependency is flate2; the CLI directly depends only on that library.
+Standalone Rust engine for 1C container files and XML exports. The workspace has a format library (`cf-unwrapper`, imported as `cf_unwrapper`) and a file CLI (`cf-unwrapper-cli`, binary `cf-unwrapper`). It requires Rust stable and no installed 1C platform. The library uses flate2 for regular container streams and statically links zlib through libz-sys for the exact DEFLATE settings of supplier configurations. Building from source also requires a C compiler. The CLI directly depends only on the library.
 
 ```sh
 cargo build --workspace --locked

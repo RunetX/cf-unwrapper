@@ -112,10 +112,10 @@ const DATA_PROCESSOR: &[(&str, P)] = &[
 const REPORT: &[(&str, P)] = &[
     ("UseStandardCommands", P::Bool(&[1, 7])),
     ("DefaultForm", P::Ref(&[1, 4])),
-    ("AuxiliaryForm", P::Custom(|w, _, n| report_unknown(w, "AuxiliaryForm", n))),
+    ("AuxiliaryForm", P::Ref(&[1, 14])),
     ("MainDataCompositionSchema", P::Ref(&[1, 5])),
     ("DefaultSettingsForm", P::Ref(&[1, 6])),
-    ("AuxiliarySettingsForm", P::Custom(|w, _, n| report_unknown(w, "AuxiliarySettingsForm", n))),
+    ("AuxiliarySettingsForm", P::Ref(&[1, 17])),
     ("DefaultVariantForm", P::Ref(&[1, 10])),
     // свойство 8.5: в выгрузке 8.3.27 его нет
     ("AuxiliaryVariantForm", P::Const("")),
@@ -125,18 +125,6 @@ const REPORT: &[(&str, P)] = &[
     ("ExtendedPresentation", P::Ml(&[1, 15])),
     ("Explanation", P::Ml(&[1, 16])),
 ];
-
-/// AuxiliaryForm и AuxiliarySettingsForm в эталонах всегда пусты, свободных позиций с uuid две — (1,14), (1,17): какое где,
-/// не установлено. Пока обе нулевые — пусто, иначе `?` со значениями. SettingsStorage — (1,9): БП 3.0.107 АнализПравДоступа
-/// (там же хранилище, что и в VariantsStorage).
-fn report_unknown(w: &mut W, tag: &str, n: &Node) {
-    let v: Vec<&str> = [14, 17].iter().map(|&i| atom(n, &[1, i])).collect();
-    if v.iter().all(|a| *a == ZERO) {
-        w.text(tag, "");
-    } else {
-        w.text(tag, &format!("\u{1}{}", v.join(",")));
-    }
-}
 
 const SCHEDULED_JOB: &[(&str, P)] = &[
     ("MethodName", P::Custom(|w, x, n| method(w, "MethodName", x, n, &[1, 6], &[1, 7]))),
@@ -712,7 +700,7 @@ const CONFIG_ORDER: &[&str] = &[
     "Bot", "CommonCommand", "CommandGroup", "Constant", "CommonForm", "Catalog", "Document", "DocumentNumerator", "Sequence",
     "DocumentJournal", "Enum", "Report", "DataProcessor", "InformationRegister", "AccumulationRegister",
     "ChartOfCharacteristicTypes", "ChartOfAccounts", "AccountingRegister", "ChartOfCalculationTypes", "CalculationRegister", "BusinessProcess", "Task",
-    "IntegrationService",
+    "ExternalDataSource", "IntegrationService",
 ];
 
 /// Функциональности мобильного приложения в порядке выгрузки. Код в скобках `{2,N,{<код>,<0|1>}...}` — номер,
@@ -728,7 +716,7 @@ const MOBILE_FUNCTIONALITIES: &[&str] = &[
 ];
 
 /// Пустые во всех образцах ссылки: позиции (корень[3][1][1]) есть, какая чья — не установлено.
-const CONFIG_ZERO_REFS: &[usize] = &[9, 11, 34, 35, 37, 46, 47, 48, 50, 55];
+const CONFIG_ZERO_REFS: &[usize] = &[11, 34, 35, 37, 46, 47, 48, 50, 55];
 /// Пустые во всех образцах списки `{0,0}`.
 const CONFIG_EMPTY_LISTS: &[usize] = &[18, 20, 27, 52];
 /// Пустые во всех образцах строки.
@@ -831,7 +819,7 @@ pub(crate) const CONFIGURATION: &[(&str, P)] = &[
     ("DefaultInterface", P::Custom(|w, _, n| group(w, "DefaultInterface", n, CONFIG_ZERO_REFS, ZREF))),
     ("Caption", P::Const("")),
     ("ShortCaption", P::Const("")),
-    ("DefaultStyle", P::Custom(|w, _, n| group(w, "DefaultStyle", n, CONFIG_ZERO_REFS, ZREF))),
+    ("DefaultStyle", P::Ref(&[9])),
     ("DefaultLanguage", P::Ref(&[10])),
     // [4] и [5] во всех образцах одинаковы
     ("BriefInformation", P::Ml(&[4])),
@@ -1050,10 +1038,8 @@ mod tests {
 
     #[test]
     fn report_slots_and_versions() {
-        let z = ZERO;
-        let r = |a: &str| node(&format!("{{1,{{19,0,0,0,0,0,0,0,0,{z},0,0,0,0,{a},0,0,{z}}}}}"));
-        assert_eq!(xml(|w| report_unknown(w, "AuxiliaryForm", &r(z))), "<AuxiliaryForm/>");
-        assert!(xml(|w| report_unknown(w, "AuxiliaryForm", &r(A))).starts_with("<AuxiliaryForm>\u{1}1111"));
+        assert!(matches!(REPORT[2], ("AuxiliaryForm", P::Ref(&[1,14]))));
+        assert!(matches!(REPORT[5], ("AuxiliarySettingsForm", P::Ref(&[1,17]))));
         assert_eq!(version_name(80324), "Version8_3_24");
         assert_eq!(xml(|w| compat(w, "C", &node("{0,2}"), 1)), "<C>Version8_2_13</C>");
     }

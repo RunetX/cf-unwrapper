@@ -120,15 +120,21 @@ fn location(n: &Node, i: usize, t: &str, o: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn picture(n: &Node, t: &str, o: &mut String) {
+fn picture(n: &Node, size: &str, t: &str, o: &mut String) {
+    let size = match size {
+        "0" => "RealSize".into(),
+        "2" => "Proportionally".into(),
+        "4" => "AutoSize".into(),
+        other => unk(other),
+    };
     match raw(n).as_str() {
-        "{4,0,{0},\"\",-1,-1,1,0,\"\"}" => o.push_str(&format!("{t}<Picture/>\r\n{t}<PictureSize>AutoSize</PictureSize>\r\n")),
+        "{4,0,{0},\"\",-1,-1,1,0,\"\"}" => o.push_str(&format!("{t}<Picture/>\r\n{t}<PictureSize>{size}</PictureSize>\r\n")),
         r => o.push_str(&format!("{t}<Picture>{UNK}{}</Picture>\r\n", esc(r))),
     }
 }
 
 /// События `{N,{<номер>,"обработчик"},...}`: в XML — все события вида по порядку номеров.
-fn events(n: &Node, names: &[&str], o: &mut String) -> Result<(), String> {
+pub(super) fn events(n: &Node, names: &[&str], o: &mut String) -> Result<(), String> {
     let mut h: HashMap<usize, &str> = HashMap::new();
     for e in n.list().iter().skip(1) {
         h.insert(a(e, 0)?.parse().map_err(|_| "карта маршрута: номер события")?, s(e, 1)?);
@@ -216,7 +222,7 @@ pub fn flowchart(n: &Node, addressing: &dyn Fn(&str) -> (String, usize), value: 
                 o.push_str(&format!("\t\t<{tag} id=\"{id}\">\r\n\t\t\t<Properties>\r\n"));
                 common(&h, at(b, 0)?, t, &mut o)?;
                 location(b, 2, t, &mut o)?;
-                picture(at(b, 7)?, t, &mut o);
+                picture(at(b, 7)?, a(b, 6)?, t, &mut o);
                 // фигура: scheme.dll 0x180017360
                 const SHAPES: &[&str] = &["None", "File", "Folder", "RightArrow", "LeftArrow", "UpArrow", "DownArrow", "LeftRightArrow", "UpDownArrow", "VerticalBrackets", "Document", "Block", "HorizontalBrackets", "Ellipse"];
                 let shape = a(b, 9)?.parse::<usize>().ok().and_then(|k| SHAPES.get(k)).map_or_else(|| unk(a(b, 9).unwrap_or_default()), |s| s.to_string());
@@ -237,6 +243,7 @@ pub fn flowchart(n: &Node, addressing: &dyn Fn(&str) -> (String, usize), value: 
                 let style = at(b, i)?;
                 let text_loc = match a(b, i + 1)? {
                     "0" => "FirstSegment".into(),
+                    "1" => "Middle".into(),
                     x => unk(x),
                 };
                 let (pf, pt) = (a(b, i + 2)?, a(b, i + 3)?);
@@ -272,7 +279,7 @@ pub fn flowchart(n: &Node, addressing: &dyn Fn(&str) -> (String, usize), value: 
                 let np: usize = a(b, 6)?.parse().map_err(|_| "карта маршрута: точки фигуры")?;
                 let i = 7 + 2 * np;
                 line("Border", at(b, i + 2)?, t, &mut o)?;
-                picture(at(b, i + 1)?, t, &mut o);
+                picture(at(b, i + 1)?, a(b, i)?, t, &mut o);
                 let ev: &[&str] = match ty {
                     "2" => &["BeforeStart"],
                     "3" => &["OnComplete"],

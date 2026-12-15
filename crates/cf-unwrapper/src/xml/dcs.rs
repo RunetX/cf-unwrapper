@@ -531,6 +531,10 @@ impl Fix<'_> {
 
     /// Ссылки на объекты конфигурации хранятся по GUID, выгружаются по имени.
     fn value(&self, e: &mut El) {
+        // Соответствие при чтении заполняется в порядке пар, обход начинается с последней.
+        if e.xsi_type().is_some_and(|q| q.ns == V8 && q.local == "Map") && e.kids.iter().all(|k| k.ns == V8 && k.name == "pair") {
+            e.kids.reverse();
+        }
         if e.ns == V8 && e.name == "TypeId" {
             if let Some((tag, q)) = e.text.as_deref().and_then(|t| type_ref(self.refs, t)) {
                 e.name = tag.to_string();

@@ -1,4 +1,4 @@
-//! Диаграмма рисунка табличного документа (`<object xsi:type="dNp1:Chart">`) → узел диаграммы версии 75 — так ее
+//! Диаграмма рисунка табличного документа (`<object xsi:type="dNp1:Chart">`) → узел диаграммы версии 74 (8.3.27) или 75 — так ее
 //! пишет загрузка 8.5 при любой исходной версии (обратное `xml/chart.rs` `body7x`, раскладка — docs/research/xml-mxl.md
 //! «Диаграмма»). Поля, которых XML не выражает, — значения загрузки платформы (сверено на 26 диаграммах БП); свойство
 //! XML, которое выгрузка пишет постоянным, должно им и быть — иначе отказ.
@@ -70,7 +70,7 @@ fn sci(e: &El, t: &str) -> R<String> {
     Ok(t)
 }
 
-/// Дочерние элементы `<object>` по порядку схемы; каждый — `<p:имя>`.
+/// Дочерние элементы в порядке схемы. Пустой префикс используется внутри шкалы планировщика.
 struct Cur<'a> {
     kids: Vec<&'a El>,
     i: usize,
@@ -80,12 +80,15 @@ struct Cur<'a> {
 }
 
 impl<'a> Cur<'a> {
+    fn named(&self, e: &El, tag: &str) -> bool {
+        if self.p.is_empty() { e.name == tag } else { e.name == format!("{}:{tag}", self.p) }
+    }
     fn peek(&self, tag: &str) -> bool {
-        self.kids.get(self.i).is_some_and(|e| e.name == format!("{}:{tag}", self.p))
+        self.kids.get(self.i).is_some_and(|e| self.named(e, tag))
     }
     fn take(&mut self, tag: &str) -> R<&'a El> {
         match self.kids.get(self.i) {
-            Some(e) if e.name == format!("{}:{tag}", self.p) => {
+            Some(e) if self.named(e, tag) => {
                 self.i += 1;
                 Ok(e)
             }
@@ -452,7 +455,7 @@ fn area(c: &mut Cur, tag: &str) -> R<[String; 4]> {
     Ok([lft, t, r, b])
 }
 
-/// `<object xsi:type="dNp1:Chart">` → узел `{75,…}`.
+/// `<object xsi:type="dNp1:Chart">` → узел `{74,…}` или `{75,…}`.
 pub fn chart(x: &Index, obj: &El) -> R<Node> {
     chart_with(x, obj, false)
 }
@@ -510,6 +513,13 @@ fn line_palette(chart_type: &str) -> bool {
     matches!(chart_type, "Line" | "Step" | "Stock" | "OpenHighLowClose" | "StackedLine" | "RadarLine" | "RadarStackedLine" | "Scatter" | "Bubble")
 }
 
+fn with_styles(x: &Index, mut n: Node) -> R<Node> {
+    if x.xml220 {
+        crate::xml::form_v59::styles(&mut n)?;
+    }
+    Ok(n)
+}
+
 fn chart_with(x: &Index, obj: &El, form: bool) -> R<Node> {
     let ty = obj.req_attr("xsi:type")?;
     let p = ty.strip_suffix(":Chart").ok_or_else(|| err(obj, "не Chart"))?.to_string();
@@ -530,7 +540,7 @@ fn body(x: &Index, obj: &El, p: String, form: bool) -> R<Node> {
     let pal = palette(&kind, line).ok_or_else(|| err(obj, &format!("палитра {kind}: цвета не выведены")))?;
     let mut c = Cur { kids: obj.elems().collect(), i: 0, p, x, at: obj };
     let x_labels;
-    let mut v = vec![a("75"), c.i("seriesCurId")?, c.i("pointsCurId")?, c.b("isSeriesDesign")?];
+    let mut v = vec![a(if x.xml220 { "74" } else { "75" }), c.i("seriesCurId")?, c.i("pointsCurId")?, c.b("isSeriesDesign")?];
     let ns: usize = c.text("realSeriesCount")?.parse().map_err(|_| err(obj, "realSeriesCount"))?;
     v.push(a(ns.to_string()));
     let mut ids = Vec::new();
@@ -588,7 +598,8 @@ fn body(x: &Index, obj: &El, p: String, form: bool) -> R<Node> {
         // ориентация подписей шкалы точек — хвост T1 (ChartLabelsOrientation, chart.dll FUN_1800ab5e0); r40 — старый флажок
         let t = c.text("xLabelsOrientation")?;
         x_labels = ["Horizontal", "Vertical", "Auto", "CustomAngle"].iter().position(|o| *o == t).ok_or_else(|| err(obj, &format!("xLabelsOrientation {t}")))?;
-        a("0")
+        // 8.3.27 дублирует Vertical в старом флаге r40. В 8.5 этот флаг всегда сброшен.
+        a(if x.xml220 && x_labels == 1 { "1" } else { "0" })
     }, c.line("scaleLine")?, c.color("scaleColor")?]);
     v.extend([c.b("isAutoSeriesName")?, c.b("isAutoPointName")?, c.en("maxMode", &[(0, "NotDefined")])?, c.i("maxSeries")?, c.i("maxSeriesPrc")?]);
     v.push(c.en("spaceMode", &[(1, "Half")])?);
@@ -836,31 +847,35 @@ fn body(x: &Index, obj: &El, p: String, form: bool) -> R<Node> {
     v.push(scale(&mut dummy, "-")?);
     v.push(lim0());
     v.extend((0..7).map(|_| a("0")));
-    // 8 цветов версии 75 — копии классических (chart.dll запись FUN_1800399a0, чтение FUN_18003b930): цвет, равный
-    // умолчанию свойства, копируется как auto. Умолчания: стиль −1 (фон, заголовок, легенда), белый (область
-    // построения), стиль −3 (тексты и подписи)
-    let style = |k: &str| l(vec![a("4"), a("3"), l(vec![a(k)]), a("3")]);
-    let white = l(vec![a("4"), a("0"), l(vec![a("16777215")]), a("0")]);
-    for (t, d) in [("bkgColor", style("-1")), ("chColor", white), ("ttlColor", style("-1")), ("legColor", style("-1")), ("ttlTxtColor", style("-3")), ("legTxtColor", style("-3")), ("chTxtColor", style("-3")), ("labelsColor", style("-3"))] {
-        let e = obj.elems().find(|e| e.name.rsplit(':').next() == Some(t)).ok_or_else(|| err(obj, &format!("нет {t}")))?;
-        let c = color_node(x, e)?;
-        v.push(if c == d { auto() } else { c });
+    if !x.xml220 {
+        // 8 цветов версии 75 — копии классических (chart.dll запись FUN_1800399a0, чтение FUN_18003b930): цвет, равный
+        // умолчанию свойства, копируется как auto. Умолчания: стиль −1 (фон, заголовок, легенда), белый (область
+        // построения), стиль −3 (тексты и подписи)
+        let style = |k: &str| l(vec![a("4"), a("3"), l(vec![a(k)]), a("3")]);
+        let white = l(vec![a("4"), a("0"), l(vec![a("16777215")]), a("0")]);
+        for (t, d) in [("bkgColor", style("-1")), ("chColor", white), ("ttlColor", style("-1")), ("legColor", style("-1")), ("ttlTxtColor", style("-3")), ("legTxtColor", style("-3")), ("chTxtColor", style("-3")), ("labelsColor", style("-3"))] {
+            let e = obj.elems().find(|e| e.name.rsplit(':').next() == Some(t)).ok_or_else(|| err(obj, &format!("нет {t}")))?;
+            let c = color_node(x, e)?;
+            v.push(if c == d { auto() } else { c });
+        }
     }
     // описание палитры (chart.dll FUN_1801dd9d0): только вид палитры — цвета градиента и своя палитра не сверены
-    if let Some(d) = c.opt("colorPaletteDescription") {
-        let k = match d.elems().collect::<Vec<_>>().as_slice() {
-            [e] if e.name == "d4p1:colorPalette" || e.name.ends_with(":colorPalette") || e.name == "colorPalette" => {
-                let t = e.text()?;
-                PALETTE.iter().position(|p| *p == t).ok_or_else(|| err(e, &format!("палитра {t:?}")))?
-            }
-            _ => return Err(err(d, "описание палитры: состав не сверен")),
-        };
-        v[pal_at] = l(vec![a("0"), a(k.to_string()), auto(), auto(), a("0"), a("0")]);
+    for (i, tag) in ["colorPaletteDescription", "referenceBandsColorPaletteDescription"].into_iter().enumerate() {
+        if let Some(d) = c.opt(tag) {
+            let k = match d.elems().collect::<Vec<_>>().as_slice() {
+                [e] if e.name == "d4p1:colorPalette" || e.name.ends_with(":colorPalette") || e.name == "colorPalette" => {
+                    let t = e.text()?;
+                    PALETTE.iter().position(|p| *p == t).ok_or_else(|| err(e, &format!("палитра {t:?}")))?
+                }
+                _ => return Err(err(d, "описание палитры: состав не сверен")),
+            };
+            v[pal_at + i] = l(vec![a("0"), a(k.to_string()), auto(), auto(), a("0"), a("0")]);
+        }
     }
     if c.i != c.kids.len() {
         return Err(err(c.kids[c.i], "свойство не загружается"));
     }
-    Ok(l(v))
+    with_styles(x, l(v))
 }
 
 const TIME_UNIT: &[(i64, &str)] = &[(5, "Second"), (10, "Minute"), (20, "Hour"), (30, "Day"), (50, "Month")];
@@ -880,17 +895,29 @@ fn date(e: &El) -> R<Node> {
 /// `{8,единица,интервал,показ,линия,цвет шкалы,правило дня,формат,{0,{1,0,0}},цвет фона,цвет текста,подписи}`.
 fn time_scale(c: &mut Cur) -> R<Node> {
     let e = c.take("timeScale")?;
-    let mut k = Cur { kids: e.elems().collect(), i: 0, p: c.p.clone(), x: c.x, at: e };
+    // Шкала планировщика объявляет пространство chart отдельно на каждом
+    // дочернем элементе, а шкала диаграммы наследует префикс самой диаграммы.
+    let prefix = if c.p == "pl" {
+        for child in e.elems() {
+            if child.req_attr("xmlns")? != CHART_NS {
+                return Err(err(child, "пространство имен шкалы времени"));
+            }
+        }
+        String::new()
+    } else {
+        c.p.clone()
+    };
+    let mut k = Cur { kids: e.elems().collect(), i: 0, p: prefix.clone(), x: c.x, at: e };
     let mut v = vec![a("3"), k.en("placement", &[(0, "Top"), (2, "Left")])?];
     let mut levels = Vec::new();
     while k.peek("level") {
         let lv = k.take("level")?;
-        let mut m = Cur { kids: lv.elems().collect(), i: 0, p: c.p.clone(), x: c.x, at: lv };
+        let mut m = Cur { kids: lv.elems().collect(), i: 0, p: prefix.clone(), x: c.x, at: lv };
         let mut f = vec![a("8"), m.en("measure", TIME_UNIT)?, m.i("interval")?, m.b("show")?, m.line("line")?, m.color("scaleColor")?];
         f.push(m.en("dayFormatRule", &[(1, "MonthDay"), (2, "WeekDay"), (3, "MonthDayWeekDay")])?);
         f.push(m.ml("format")?);
         let lb = m.take("labels")?;
-        let mut t = Cur { kids: lb.elems().collect(), i: 0, p: c.p.clone(), x: c.x, at: lb };
+        let mut t = Cur { kids: lb.elems().collect(), i: 0, p: prefix.clone(), x: c.x, at: lb };
         t.fixed("ticks", "0")?;
         if t.i != t.kids.len() {
             return Err(err(lb, "подписи шкалы"));
@@ -912,6 +939,75 @@ fn time_scale(c: &mut Cur) -> R<Node> {
         return Err(err(e, "лишнее в шкале времени"));
     }
     Ok(l(v))
+}
+
+/// Элемент планировщика без значения, картинки и измерений.
+fn planner_item(x: &Index, e: &El) -> R<Node> {
+    let mut c = Cur { kids: e.elems().collect(), i: 0, p: "pl".into(), x, at: e };
+    let value = c.take("value")?;
+    if value.req_attr("xsi:nil")? != "true" || !value.text()?.is_empty() {
+        return Err(err(value, "значение элемента планировщика не пусто"));
+    }
+    let text = s(crlf(&c.text("text")?));
+    let tip = s(crlf(&c.text("tooltip")?));
+    let pic = l(vec![a("4"), a("0"), l(vec![a("0")]), s(""), a("-1"), a("-1"), a("1"), a("0"), s("")]);
+    let mut v = vec![a("3"), l(vec![s("U")]), pic, date(c.take("begin")?)?, date(c.take("end")?)?, text];
+    v.extend([c.color("borderColor")?, c.color("backColor")?, c.color("textColor")?, c.font("font")?]);
+    c.fixed("dimensionValues", "")?;
+    v.extend([a("0"), date(c.take("replacementDate")?)?, l(vec![a("0")]), a("0"), a("0"), tip]);
+    c.fixed("deleted", "false")?;
+    let id = c.text("id")?;
+    if !crate::brace::is_guid(&id) {
+        return Err(err(e, "id элемента планировщика"));
+    }
+    c.fixed("textFormatted", "false")?;
+    v.extend([a(id), c.border("border")?, a("0"), a("0"), c.en("editMode", &[(3, "EnableEdit")])?]);
+    if c.i != c.kids.len() {
+        return Err(err(c.kids[c.i], "лишнее в элементе планировщика"));
+    }
+    Ok(l(v))
+}
+
+/// Настройки реквизита формы типа pl:Planner. Состав записи — xml/chart.rs.
+pub fn planner(x: &Index, st: &El) -> R<Node> {
+    let mut c = Cur { kids: st.elems().collect(), i: 0, p: "pl".into(), x, at: st };
+    let mut items = Vec::new();
+    while let Some(item) = c.opt("item") {
+        items.push(planner_item(x, item)?);
+    }
+    let mut v = vec![a("8"), a(items.len().to_string())];
+    v.extend(items);
+    v.push(a("0")); // измерения
+    v.extend([c.color("borderColor")?, c.color("backColor")?, c.color("textColor")?, c.color("lineColor")?, c.font("font")?]);
+    v.extend([date(c.take("beginOfRepresentationPeriod")?)?, date(c.take("endOfRepresentationPeriod")?)?]);
+    v.extend([c.b("alignElementsOfTimeScale")?, c.b("displayTimeScaleWrapHeaders")?, c.b("displayWrapHeaders")?, c.ml("timeScaleWrapHeadersFormat")?]);
+    v.extend([c.en("periodicVariantUnit", TIME_UNIT)?, c.i("periodicVariantRepetition")?, c.i("timeScaleWrapBeginIndent")?, c.i("timeScaleWrapEndIndent")?, time_scale(&mut c)?]);
+    let mut periods = Vec::new();
+    while let Some(period) = c.opt("period") {
+        let mut p = Cur { kids: period.elems().collect(), i: 0, p: c.p.clone(), x, at: period };
+        periods.push(l(vec![a("1"), date(p.take("begin")?)?, date(p.take("end")?)?, a("0")]));
+        if p.i != p.kids.len() {
+            return Err(err(p.kids[p.i], "лишнее в периоде планировщика"));
+        }
+    }
+    v.push(a(periods.len().to_string()));
+    v.extend(periods);
+    v.extend([
+        a("0"),
+        c.b("displayCurrentDate")?,
+        c.en("itemsTimeRepresentation", &[(0, "DontDisplay"), (1, "BeginTime")])?,
+        c.en("itemsBehaviorWhenSpaceInsufficient", &[(0, "CollapseItems")])?,
+        c.b("autoMinColumnWidth")?,
+        c.b("autoMinRowHeight")?,
+        c.i("minColumnWidth")?,
+        c.i("minRowHeight")?,
+    ]);
+    let flag = &[(0, "false"), (1, "true"), (2, "auto")];
+    v.extend([c.en("fixDimensionsHeader", flag)?, c.en("fixTimeScaleHeader", flag)?, c.border("border")?, c.en("newItemsTextType", &[(0, "String")])?]);
+    if c.i != c.kids.len() {
+        return Err(err(c.kids[c.i], "лишнее в настройках планировщика"));
+    }
+    with_styles(x, l(v))
 }
 
 /// Точки или серии диаграммы Ганта — пустой элемент с baseData (так у обеих диаграмм БП; иное — отказ).
@@ -996,15 +1092,15 @@ pub fn gantt(x: &Index, obj: &El) -> R<Node> {
     v.push(l(vec![a("3"), l(vec![a("0"), l(vec![a("1"), a("0"), a("0")]), a("0")]), l(vec![a("0"), a("0")])]));
     v.extend([a("0"), c.color("linksColor")?, c.line("linksLine")?, l(vec![a("0"), a("0"), a("0")])]);
     v.push(c.en("showPointsText", &[(0, "Auto"), (1, "Show")])?);
-    // showData и intervalTextRepresentation — Auto (0); между ними 1 и textPlacement (chart.dll FUN_1800de410)
-    let show_data=c.en("showData",&[(0,"Auto"),(1,"Show"),(2,"DontShow")])?;
+    // Между showData и textPlacement платформа записывает единицу (chart.dll FUN_18021c750).
+    let show_data = c.en("showData", &[(0, "Auto"), (1, "Show"), (2, "DontShow")])?;
     let text = c.en("textPlacement", &[(0, "Auto"), (1, "Cut"), (2, "Wrap")])?;
-    c.fixed("intervalTextRepresentation", "Auto")?;
-    v.extend([show_data, a("1"), text, a("0")]);
+    let representation = c.en("intervalTextRepresentation", &[(0, "Auto"), (1, "Show")])?;
+    v.extend([show_data, a("1"), text, representation]);
     if c.i != c.kids.len() {
         return Err(err(c.kids[c.i], "свойство диаграммы Ганта не загружается"));
     }
-    Ok(l(v))
+    with_styles(x, l(v))
 }
 
 /// Процент XML (10) → доля записи (1e-1).
@@ -1054,6 +1150,36 @@ fn values_axis(c: &mut Cur) -> R<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planner_with_and_without_items_and_periods() {
+        let idx = Index { xml220: true, ..Index::default() };
+        let col = "{3,4,{0}}";
+        let font = "{7,3,0,1,100}";
+        let border = format!("{{3,0,{{0}},1,1,0,{BORDER}}}");
+        let line = format!("{{4,0,{{0}},1,1,0,{LINE},0}}");
+        let level = format!("{{8,20,1,1,{line},{col},3,{{1,0}},{{0,{{1,0,0}}}},{col},{col},1}}");
+        let scale = format!("{{3,2,1,{level},0,{col},{col},0}}");
+        let begin = "20260102030000";
+        let end = "20260102040000";
+        let item = format!(
+            r#"{{3,{{"U"}},{{4,0,{{0}},"",-1,-1,1,0,""}},{begin},{end},"A & B",{col},{col},{col},{font},0,00010101000000,{{0}},0,0,"<x>",00000000-0000-0000-0000-000000000001,{border},0,0,3}}"#
+        );
+        for populated in [false, true] {
+            let items = if populated { format!("1,{item}") } else { "0".into() };
+            let periods = if populated { format!("1,{{1,{begin},{end},0}}") } else { "0".into() };
+            let n = crate::brace::parse(&format!("{{8,{items},0,{col},{col},{col},{col},{font},{begin},{end},1,1,1,{{1,0}},30,1,0,0,{scale},{periods},0,1,1,0,1,1,0,0,2,2,{border},0}}")).unwrap();
+            let lines = crate::xml::chart::planner(n.list()).unwrap().join("\r\n");
+            assert_eq!(lines.contains("<pl:item>"), populated);
+            assert_eq!(lines.contains("<pl:period>"), populated);
+            assert_eq!(lines.contains("A &amp; B"), populated);
+            let st = super::super::dom::parse(&format!("<Settings>{lines}</Settings>")).unwrap();
+            assert_eq!(planner(&idx, &st).unwrap(), n);
+            let mut modern = planner(&Index::default(), &st).unwrap();
+            crate::xml::form_v59::styles(&mut modern).unwrap();
+            assert_eq!(modern, n);
+        }
+    }
 
     #[test]
     fn numeric_double() {

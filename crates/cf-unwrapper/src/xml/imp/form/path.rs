@@ -158,6 +158,7 @@ const PLAT: &[(&str, &str, i64, &str)] = &[
 ];
 
 fn plat(class: &str, n: &str) -> Option<(Node, Ctx<'static>)> {
+    let n = if class == "v8:ValueListType" && n == "Значение" { "Value" } else { n };
     let (_, _, code, next) = PLAT.iter().find(|(c, m, ..)| *c == class && *m == n)?;
     Some((l(vec![an(code)]), if next.is_empty() { Ctx::Leaf } else { Ctx::Plat(next) }))
 }
@@ -352,6 +353,17 @@ impl F<'_> {
                 }
             }
         }
+        if let Some(main) = t.strip_prefix('~').filter(|m| !m.contains(['~', '['])) {
+            let parts = main.split('.').collect::<Vec<_>>();
+            if let [attr, _, _, ..] = parts.as_slice() {
+                if self.lists.borrow().contains_key(*attr) {
+                    let (mut path, _) = self.walk(attr).map_err(|m| bad(&m))?;
+                    path.extend(self.unavailable_path(attr, &parts[1..]).map_err(|m| bad(&m))?);
+                    path.insert(0, an(path.len()));
+                    return Ok(l(path));
+                }
+            }
+        }
         if t.contains('~') {
             return Err(bad("недоступные поля пока не загружаются"));
         }
@@ -407,6 +419,11 @@ impl F<'_> {
 
     /// Путь `t` ведет к коллекции строк (таблица, дерево, список значений, табличная часть, набор записей).
     pub(super) fn is_collection(&self, t: &str) -> bool {
+        if let Some((attr, field)) = t.split_once('.') {
+            if self.lists.borrow().get(attr).is_some_and(|l| l.ca.iter().any(|(n, _)| n.split_once('.').is_some_and(|(a, _)| a == field))) {
+                return true;
+            }
+        }
         match self.walk(t) {
             Ok((_, Ctx::Form { types, .. })) => {
                 types.iter().any(|t| matches!(t.as_str(), "v8:ValueTable" | "v8:ValueTree" | "v8:ValueListType" | "cfg:DynamicList") || (t.starts_with("cfg:") && t.contains("RecordSet.")))
@@ -636,6 +653,9 @@ impl F<'_> {
                 // ведущие, вытесняющие, базовые виды расчета — таблицы с колонкой CalculationType
                 if class == "ChartOfCalculationTypes" && [-10, -20, -30].contains(&c) {
                     return Ok(Some((l(vec![an(c)]), Ctx::Plat("CalculationTypes"))));
+                }
+                if n == "Ref" || n == "Parent" {
+                    return Ok(Some((l(vec![an(c)]), Ctx::Meta { full: full.to_string(), class: class.to_string() })));
                 }
                 if class == "Document" && n == "RegisterRecords" {
                     return Ok(Some((l(vec![an(c)]), Ctx::Meta { full: full.to_string(), class: "RegisterRecords".into() })));

@@ -41,7 +41,10 @@ def audit():
             assert "std::env::var(" not in tests and "std::env::var_os(" not in tests, f"environment-gated tests: {p}"
     lib = tomllib.loads((LIB / "Cargo.toml").read_text(encoding="utf-8"))
     cli = tomllib.loads((ROOT / "crates/cf-unwrapper-cli/Cargo.toml").read_text(encoding="utf-8"))
-    assert lib["dependencies"] == {"flate2": "1.1"}
+    assert lib["dependencies"] == {
+        "flate2": "1.1",
+        "libz-sys": {"version": "1.1", "default-features": False, "features": ["static", "libc"]},
+    }
     assert set(cli["dependencies"]) == {"cf-unwrapper"}
     assert cli["dependencies"]["cf-unwrapper"]["path"] == "../cf-unwrapper"
     forbidden = {"platform", "bsl", "debugger", "highlight"}

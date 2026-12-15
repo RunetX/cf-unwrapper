@@ -67,7 +67,7 @@
 
 ### Сборка из исходников
 
-Нужны Git и **Rust stable** с Cargo:
+Для сборки нужны Git, **Rust stable** с Cargo и компилятор C для статической сборки zlib. В Windows подойдёт MSVC из Visual Studio Build Tools.
 
 ```sh
 git clone https://github.com/RunetX/cf-unwrapper.git
@@ -103,6 +103,8 @@ cf-unwrapper import demo-src/DemoProcessor.xml demo-rebuilt.epf
 cf-unwrapper export demo-rebuilt.epf demo-again
 cf-unwrapper xml-diff demo-again demo-src 3
 ```
+
+Для 8.3.27 используйте `export файл.cf src --format 2.20`. При загрузке `import src файл.cf` версия определяется по XML. Сохраняйте вместе `Ext/ParentConfigurations.bin` и файлы поставщиков из `Ext/ParentConfigurations/`. Формат 2.20 и режим совместимости самой конфигурации задаются независимо.
 
 ## Результаты
 
@@ -169,7 +171,7 @@ crates/
 └── cf-unwrapper-cli/   CLI, бинарник: cf-unwrapper
 ```
 
-Единственная прямая внешняя runtime-зависимость библиотеки — `flate2`; CLI напрямую зависит только от библиотеки.
+Библиотека обрабатывает обычные потоки DEFLATE через `flate2`. Для вложенных конфигураций поставщиков используется статическая zlib через `libz-sys`. Она позволяет задать параметры сжатия платформы, включая `memLevel=9`. Устанавливать zlib отдельно для запуска не требуется. CLI напрямую зависит только от библиотеки.
 
 ```rust
 use cf_unwrapper::{meta::Config, xml};

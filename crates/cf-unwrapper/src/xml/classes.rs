@@ -302,6 +302,7 @@ pub fn table(class: &str) -> Option<&'static [(&'static str, P)]> {
 pub fn descriptor(cfg: &Config, x: &Index, class: &str, it: &Item) -> Option<Vec<u8>> {
     let table = match (table(class), class) {
         (Some(t), _) => t,
+        (None, "ExternalDataSource" | "Table") => return super::eds::descriptor(cfg, x, class, it),
         (None, "InformationRegister" | "AccumulationRegister" | "AccountingRegister" | "CalculationRegister" | "DocumentJournal" | "Sequence" | "DocumentNumerator") => {
             return super::classes_regs::descriptor(cfg, x, class, it)
         }

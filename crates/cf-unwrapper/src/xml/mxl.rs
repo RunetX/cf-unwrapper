@@ -453,8 +453,8 @@ struct Doc<'a> {
     /// Объединения ячеек, строк целиком, колонок (с набором колонок).
     merges: Vec<&'a [Node]>,
     vbreaks: &'a [Node],
-    vg: Vec<&'a Node>,
-    hg: Vec<&'a Node>,
+    vg: Vec<(&'a Node, Option<&'a str>)>,
+    hg: Vec<(&'a Node, Option<&'a str>)>,
     print: &'a Node,
     print_area: &'a Node,
     drawings: &'a [Node],
@@ -556,14 +556,19 @@ fn decode(t: &[Node]) -> R<Doc<'_>> {
     for _ in 0..c.count()? {
         let g = c.next()?;
         c.expect("-1")?;
-        vg.push(g);
+        vg.push((g, None));
     }
     // Группировки колонок — как строк (moxel FUN_1803ffb40: `hg` сразу после всех `vg`)
     let mut hg = Vec::new();
     for _ in 0..c.count()? {
         let g = c.next()?;
-        c.expect("-1")?;
-        hg.push(g);
+        // После группы хранится индекс дополнительного набора колонок (-1 — основной).
+        let id = match c.int()? {
+            -1 => None,
+            i if i >= 0 => Some(cols.get(i as usize + 1).ok_or("нет набора колонок группировки")?.id),
+            _ => return Err("индекс набора колонок группировки".into()),
+        };
+        hg.push((g, id));
     }
     let vbreaks = take(&mut c)?;
     none("горизонтальные разрывы", take(&mut c)?)?;
@@ -776,9 +781,9 @@ impl<'a> Writer<'a> {
         }
         // Группировка `{начало,конец,уровень,{заголовок},свернута,вид начала}`; вид начала 1 — `<g>Begin</g>`, 0 (Auto) не пишется
         // (moxel FUN_1803ffb40); колонки — тем же видом `hg`, без hgLevels.
-        fn groups_of<'n>(src: &[&'n Node]) -> R<Vec<(Vec<i64>, &'n Node)>> {
-            let mut groups: Vec<(Vec<i64>, &Node)> = Vec::new();
-            for g in src {
+        fn groups_of<'n>(src: &[(&'n Node, Option<&'n str>)]) -> R<Vec<(Vec<i64>, &'n Node, Option<&'n str>)>> {
+            let mut groups: Vec<(Vec<i64>, &Node, Option<&str>)> = Vec::new();
+            for &(g, id) in src {
                 let l = list(g)?;
                 let bad = || format!("группировка: {}", short(g));
                 let v: Vec<i64> = [0, 1, 2, 4, 5].iter().map(|&k| l.get(k).ok_or_else(bad).and_then(int)).collect::<R<_>>()?;
@@ -786,22 +791,25 @@ impl<'a> Writer<'a> {
                     return Err(bad());
                 }
                 // Повтор той же группировки подряд платформа не пишет.
-                if groups.last().is_some_and(|(p, _)| p[..3] == v[..3]) {
+                if groups.last().is_some_and(|(p, _, prev)| p[..3] == v[..3] && *prev == id) {
                     continue;
                 }
-                groups.push((v, &l[3]));
+                groups.push((v, &l[3], id));
             }
             Ok(groups)
         }
         let vgroups = groups_of(&d.vg)?;
-        if let Some(max) = vgroups.iter().map(|(v, _)| v[2]).max() {
+        if let Some(max) = vgroups.iter().map(|(v, ..)| v[2]).max() {
             self.x.leaf("vgLevels", &(max + 1).to_string());
         }
         self.x.leaf("vgRows", &d.height.to_string());
         let hgroups = groups_of(&d.hg)?;
         for (tag, groups) in [("vg", vgroups), ("hg", hgroups)] {
-            for (v, t) in groups {
+            for (v, t, id) in groups {
                 self.x.open(tag);
+                if let Some(id) = id {
+                    self.x.leaf("columnsID", id);
+                }
                 self.x.leaf("b", &v[0].to_string());
                 if v[1] != v[0] {
                     self.x.leaf("e", &v[1].to_string());
@@ -1060,6 +1068,7 @@ impl<'a> Writer<'a> {
             (2, 1) => ("Rectangle", None),
             (3, 1) => ("Text", None),
             (5, 3) => ("Picture", Some(&rest[0])),
+            (8, len) if len >= 2 && int(&rest[0])? == (len - 2) as i64 => ("Group", None),
             // Диаграмма: `a8b97779-…,{{11},{диаграмма}},авторазмер`.
             (10, 3) if atom(&rest[0]) == Some(CHART) => ("Chart", None),
             // Диаграмма Ганта: `e5fdc112-…,{{версия,{0,{11},{диаграмма}},...}},авторазмер`.
@@ -1118,6 +1127,11 @@ impl<'a> Writer<'a> {
         }
         if let Some(p) = pic {
             self.x.leaf("pictureIndex", &int(p)?.to_string());
+        }
+        if ty == "Group" {
+            for child in &rest[1..rest.len() - 1] {
+                self.drawing(child, "nestedDrawing", None)?;
+            }
         }
         if ty == "Chart" || ty == "GanttChart" {
             // диаграмма версии 75 (8.5): цвета и шрифты в прежние версии, как у формы (`form_v59`)

@@ -21,10 +21,10 @@ use crate::brace::{Doc, Node};
 use crate::xml::rights::{std_key, CONFIG_TRUE, RIGHTS};
 
 /// Виды, у которых признак поля в ключе объекта — 1 (умолчание прав — «для реквизитов»).
-const FIELDS: &[&str] = &["Attribute", "StandardAttribute", "Dimension", "Resource", "AccountingFlag", "ExtDimensionAccountingFlag", "AddressingAttribute", "TabularSection", "StandardTabularSection"];
+const FIELDS: &[&str] = &["Field", "Attribute", "StandardAttribute", "Dimension", "Resource", "AccountingFlag", "ExtDimensionAccountingFlag", "AddressingAttribute", "TabularSection", "StandardTabularSection"];
 
 /// Виды вложенных объектов, на которые ссылается поле ограничения (краткое имя в XML).
-const FIELD_KINDS: &[&str] = &["Attribute", "Dimension", "Resource", "AddressingAttribute", "AccountingFlag", "ExtDimensionAccountingFlag", "TabularSection"];
+const FIELD_KINDS: &[&str] = &["Field", "Attribute", "Dimension", "Resource", "AddressingAttribute", "AccountingFlag", "ExtDimensionAccountingFlag", "TabularSection"];
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
     ("xmlns", "http://v8.1c.ru/8.2/roles"),
@@ -51,8 +51,8 @@ struct Obj {
 
 pub fn record(doc: &El, x: &Index) -> Result<Rec, String> {
     let (root_id, conf) = (x.root.0.as_str(), x.root.1.as_str());
-    if doc.name != "Rights" || doc.attrs.len() != ROOT_ATTRS.len() || ROOT_ATTRS.iter().any(|(k, v)| doc.attr(k) != Some(v)) {
-        return Err("корень <Rights> не как у выгрузки 2.21".into());
+    if doc.name != "Rights" || !doc.schema(ROOT_ATTRS.iter().copied()) {
+        return Err("корень <Rights> не как у выгрузки 2.20/2.21".into());
     }
     let mut kids = doc.elems();
     let mut next = |name: &str| match kids.next() {
@@ -265,11 +265,25 @@ mod tests {
         x.full.insert("DocumentJournal.Ж".into(), "11111111-1111-1111-1111-111111111111".into());
         x.full.insert("InformationRegister.Р".into(), "22222222-2222-2222-2222-222222222222".into());
         x.full.insert("InformationRegister.Р.Dimension.Орг".into(), "44444444-4444-4444-4444-444444444444".into());
+        x.full.insert("ExternalDataSource.Источник".into(), "55555555-5555-5555-5555-555555555555".into());
+        x.full.insert("ExternalDataSource.Источник.Table.Данные".into(), "66666666-6666-6666-6666-666666666666".into());
+        x.full.insert("ExternalDataSource.Источник.Table.Данные.Field.Значение".into(), "77777777-7777-7777-7777-777777777777".into());
         let t = format!("{ROOT}<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault><independentRightsOfChildObjects>false</independentRightsOfChildObjects>{body}</Rights>");
         let d = super::super::dom::parse(&t)?;
         let Rec::Raw(b) = record(&d, &x)? else { unreachable!() };
         assert!(d.unread().is_none());
         Ok(String::from_utf8(b).unwrap().replace("\r\n", ""))
+    }
+
+    #[test]
+    fn external_rights_distinguish_fields_from_tables() {
+        let r = run(
+            "<object><name>ExternalDataSource.Источник</name><right><name>Use</name><value>true</value></right></object>\
+             <object><name>ExternalDataSource.Источник.Table.Данные</name><right><name>Read</name><value>true</value></right></object>\
+             <object><name>ExternalDataSource.Источник.Table.Данные.Field.Значение</name><right><name>View</name><value>false</value></right></object>",
+        ).unwrap();
+        assert!(r.contains(&format!("{{1,66666666-6666-6666-6666-666666666666,0,0}},{{0,{READ},1}}")));
+        assert!(r.contains(&format!("{{1,77777777-7777-7777-7777-777777777777,0,1}},{{0,{VIEW},-1,{EDIT},-1}}")));
     }
 
     #[test]

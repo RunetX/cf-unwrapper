@@ -64,7 +64,7 @@ const STYLE_NS: &[(&str, &str)] = &[
 /// порядке файла. Хэш ключа (core85 0x18001a1f0): `(i32)(номер + 5·Data1)` у ключа с uuid, у ключа без uuid — номер;
 /// корзина — от него со знаком в 64 бита. Цвета палитры (Item с именем цвета палитры) не встречены — отказ.
 pub fn style(doc: &El, x: &super::index::Index) -> Result<Rec, String> {
-    if doc.name != "Style" || doc.attrs.len() != STYLE_NS.len() || STYLE_NS.iter().any(|(k, v)| doc.attr(k) != Some(v)) {
+    if doc.name != "Style" || !doc.schema(STYLE_NS.iter().copied()) {
         return Err(format!("корень <{}>: не <Style> с пространствами имен выгрузки 2.21", doc.name));
     }
     let platform = |n: &str| crate::xml::mxl::STYLE.iter().find(|(_, s)| *s == n).map(|(k, _)| *k);
@@ -103,12 +103,19 @@ pub fn style(doc: &El, x: &super::index::Index) -> Result<Rec, String> {
             }
             t => return Err(err(&format!("{name}: значение <{t}>"))),
         };
+        let val = match (x.xml220, kind) {
+            (true, "0") => super::ui::color_83(val),
+            (true, "1") => super::ui::font_83(val),
+            _ => val,
+        };
         items.push((l(vec![key, a(kind), val]), hash));
     }
     let ordered = super::hashorder::msvc_order(&items, |(_, h)| *h);
-    let mut v = vec![a("2"), a(ordered.len().to_string())];
+    let mut v = vec![a(if x.xml220 { "1" } else { "2" }), a(ordered.len().to_string())];
     v.extend(ordered.into_iter().map(|(n, _)| n));
-    v.push(l(vec![a("0")]));
+    if !x.xml220 {
+        v.push(l(vec![a("0")]));
+    }
     Ok(Rec::Raw(Doc::new(true, vec![l(v)]).write()?.into_bytes()))
 }
 
@@ -326,7 +333,14 @@ pub fn client_interface(doc: &El) -> Result<Rec, String> {
         let id = p.req_attr("id")?;
         if STD_PANELS.contains(&id) {
             v.push(a("2"));
-            v.push(l(vec![a(id), a("0")]));
+            let mut def = vec![a(id), a("0")];
+            if id == "b553047f-c9aa-4157-978d-448ecad24248" {
+                if let Some(spr) = p.child("spr") {
+                    if spr.text()? != "Text" { return Err("неизвестное представление панели разделов".into()); }
+                    def = vec![a(id), a("2"), a("2")];
+                }
+            }
+            v.push(l(def));
         } else {
             v.push(a("1"));
             v.push(l(vec![a(id), a("1"), s(p.attr("name").unwrap_or(""))]));

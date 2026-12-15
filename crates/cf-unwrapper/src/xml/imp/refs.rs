@@ -44,11 +44,9 @@ $coll:3daea016-69b7-4ed4-9453-127911372fe6:Template,$cmds:45556acb-826a-4f73-898
 $coll:d5b0e5ed-256d-401c-9c36-f630cafd8a62:Form,$attrs:ec6bb5e5-b7a8-4d75-bec9-658107a699cf}",
         // корень .epf: запись `<uuid>` оборачивает тело; заголовок — по ObjectId (`$uuid` — uuid описания)
         "ExternalDataProcessor" => "{1,{$uuid},1,{c3831ec8-d8d5-4f93-8a22-f9bfae07327f,{1,{4,$gt:Object,$gv:Object,{0,$H},$P:DefaultForm,\"\",$P:AuxiliaryForm},4,$ts:2bcef0d1-0981-11d6-b9b8-0050bae0a95d,$coll:3daea016-69b7-4ed4-9453-127911372fe6:Template,$coll:d5b0e5ed-256d-401c-9c36-f630cafd8a62:Form,$attrs:ec6bb5e5-b7a8-4d75-bec9-658107a699cf}}}",
-        // AuxiliaryForm, AuxiliarySettingsForm, SettingsStorage — в одной из позиций 9, 14, 17 (какая где, не
-        // установлено: в БП и 8.5 все пусты) — загружаются только пустыми
         "Report" => "{1,{20,$gt:Object,$gv:Object,{0,$H},$P:DefaultForm,$P:MainDataCompositionSchema,$P:DefaultSettingsForm,\
 $P:UseStandardCommands,$P:VariantsStorage,$P:SettingsStorage,$P:DefaultVariantForm,$P:IncludeHelpInContents,$gt:Manager,$gv:Manager,\
-$empty:AuxiliarySettingsForm,$P:ExtendedPresentation,$P:Explanation,$empty:AuxiliaryForm,$empty:AuxiliaryVariantForm},5,\
+$P:AuxiliaryForm,$P:ExtendedPresentation,$P:Explanation,$P:AuxiliarySettingsForm,$empty:AuxiliaryVariantForm},5,\
 $coll:3daea016-69b7-4ed4-9453-127911372fe6:Template,$attrs:7e7123e0-29e2-11d6-a3c7-0050bae0a776,\
 $coll:a3b368c0-29e2-11d6-a3c7-0050bae0a776:Form,$ts:b077d780-29e2-11d6-a3c7-0050bae0a776,$cmds:e7ff38c0-ec3c-47a0-ae90-20c73ca72246}",
         "ExchangePlan" => "{1,{37,$gt:Object,$gv:Object,$gt:Ref,$gv:Ref,$gt:Selection,$gv:Selection,$gt:List,$gv:List,$gt:Manager,$gv:Manager,$thisnode,$H,$P:UseStandardCommands,$P:DefaultObjectForm,$P:CodeLength,0,$P:DescriptionLength,$P:IncludeHelpInContents,$P:DefaultListForm,$P:DefaultChoiceForm,$P:EditType,$P:ChoiceMode,$P:QuickChoice,$mdl:BasedOn,$P:DefaultPresentation,$P:DistributedInfoBase,$fields:InputByString,$P:DataLockControlMode,$P:FullTextSearch,$std,$P:AuxiliaryObjectForm,$P:AuxiliaryListForm,$P:AuxiliaryChoiceForm,$P:ObjectPresentation,$P:ExtendedObjectPresentation,$P:ListPresentation,$P:ExtendedListPresentation,$P:Explanation,$P:CodeAllowedLength,$chars,$P:CreateOnInput,$fields:DataLockFields,{$P:SearchStringModeOnInputByString,$P:FullTextSearchOnInputByString,$P:ChoiceDataGetModeOnInputByString},$P:ChoiceHistoryOnInput,$P:IncludeConfigurationExtensions,$P:DataHistory,$P:UpdateDataHistoryImmediatelyAfterWrite,$P:ExecuteAfterWriteDataHistoryVersionProcessing,0,1},5,$attrs:1a1b4fea-e093-470d-94ff-1d2f16cda2ab,$coll:3daea016-69b7-4ed4-9453-127911372fe6:Template,$ts:52293f4b-f98c-43ea-a80f-41047ae7ab58,$coll:87c509ab-3d38-4d67-b379-aca796298578:Form,$cmds:d5207c64-11d5-4d46-bba2-55b7b07ff4eb}",
@@ -94,7 +92,7 @@ $el:b64d9a43-1642-11d6-a3c7-0050bae0a776:Dimension,$coll:b64d9a44-1642-11d6-a3c7
 
 /// Таблица выгрузки класса.
 fn table(class: &str) -> Option<&'static [(&'static str, P)]> {
-    crate::xml::classes_refs::table(class).or_else(|| crate::xml::classes_regs::tables(class).map(|t| t.0)).or_else(|| crate::xml::classes_tools::table(class))
+    crate::xml::classes_refs::table(class).or_else(|| crate::xml::classes_regs::tables(class).map(|t| t.0)).or_else(|| crate::xml::classes_tools::table(class)).or_else(|| crate::xml::eds::table(class))
 }
 
 /// Элемент регистра: шаблон по классу и виду; `$E:<Свойство>` — по таблице элемента выгрузки.
@@ -253,7 +251,7 @@ fn characteristics(x: &Index, e: &El) -> Result<Node, String> {
             let f = el.req(tag)?;
             Ok(l(vec![a("1"), field_ref(x, &f.text()?, f)?, a("0")]))
         };
-        let id = |n: &str| x.id(n).map(a).ok_or(format!("строка {}: нет {n}", c.line));
+        let id = |n: &str| x.id(n).map(a).or_else(|| crate::brace::is_guid(n).then(|| a(n))).ok_or_else(|| format!("строка {}: нет {n}", c.line));
         let body = l(vec![
             a("4"),
             l(vec![a("1"), id(tf)?]),

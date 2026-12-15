@@ -487,6 +487,11 @@ impl P {
                 self.i += 1;
                 optional = true;
             }
+            // В тексте запроса динамического списка встречается разделитель
+            // после первого источника непосредственно перед JOIN.
+            if self.p(",") && self.join_ahead(1) {
+                self.i += 1;
+            }
             if !self.join_ahead(0) {
                 if optional {
                     return Err(self.unexpected("ожидалось «}»"));
@@ -703,6 +708,11 @@ impl P {
     }
 
     fn atom(&mut self) -> R<Expr> {
+        if self.eat_p(".") {
+            // Поле без указанного источника. Имя разрешается в текущей области.
+            let n = self.part()?;
+            return self.path_rest(vec![String::new(), n]).map(Expr::Path);
+        }
         let t = self.peek().cloned().ok_or_else(|| self.unexpected("ожидалось выражение"))?;
         match t {
             Tok::Num(n) => {

@@ -22,13 +22,8 @@ const NO_GUID: &str = "00000000-0000-0000-0000-000000000000";
 /// Запись и прочитанные файлы (относительно каталога `<base>`).
 pub fn record(doc: &El, x: &Index, files_guid: &str, dir: &std::path::Path) -> Result<(Rec, Vec<String>), String> {
     // у Help.xml нет xmlns:xr
-    if doc.name != "Help" || doc.attrs.len() != 4 {
-        return Err("корень не <Help> или пространства имен не как у выгрузки 2.21".into());
-    }
-    for (k, v) in [("xmlns", "http://v8.1c.ru/8.3/xcf/extrnprops"), ("xmlns:xs", "http://www.w3.org/2001/XMLSchema"), ("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"), ("version", "2.21")] {
-        if doc.attr(k) != Some(v) {
-            return Err("пространства имен или версия <Help> не как у выгрузки 2.21".into());
-        }
+    if doc.name != "Help" || !doc.schema([("xmlns", "http://v8.1c.ru/8.3/xcf/extrnprops"), ("xmlns:xs", "http://www.w3.org/2001/XMLSchema"), ("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"), ("version", "2.21")]) {
+        return Err("неверные атрибуты или версия <Help>".into());
     }
     let mut used = Vec::new();
     let mut v = vec![a("5"), a("0")];
@@ -118,7 +113,8 @@ fn quoted(page: &str, x: &Index, out: &mut String) -> Result<(), String> {
             return Err(format!("незнакомая стандартная картинка {name}"));
         }
         if word.starts_with("CommonPicture.") && rest[end..].starts_with('"') {
-            let id = x.id(word).ok_or(format!("нет картинки {word}"))?;
+            // При отсутствии картинки загрузчик 1С сохраняет исходную ссылку буквально.
+            let Some(id) = x.id(word) else { continue };
             out.push_str(&format!("../../mdpicture/id{id}/{NO_GUID}"));
             rest = &rest[end..];
             continue;
@@ -144,4 +140,19 @@ fn files(out: &str, files_guid: &str) -> Result<String, String> {
     }
     res.push_str(r);
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn html_retains_dangling_common_picture() {
+        let mut x = Index::default();
+        let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        x.full.insert("CommonPicture.Логотип".into(), id.into());
+        let page = r#"<img src="CommonPicture.Нет"><img src="CommonPicture.Логотип">"#;
+        let mut out = String::new();
+        quoted(page, &x, &mut out).unwrap();
+        assert_eq!(out, page.replace("CommonPicture.Логотип", &format!("../../mdpicture/id{id}/{NO_GUID}")));
+    }
 }

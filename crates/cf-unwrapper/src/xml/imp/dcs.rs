@@ -243,8 +243,14 @@ fn parse(text: &str) -> R<El> {
     root.ok_or_else(|| "xml: нет корня".into())
 }
 
+/// В 2.20 у корня настроек ещё нет объявления палитры цветов.
+fn settings_root(xml220: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    SETTINGS_ROOT.iter().copied().filter(move |(prefix, _)| !xml220 || *prefix != "pal")
+}
+
 /// Запись в стиле XDTO; `scope` — (префикс, пространство), "" — по умолчанию.
 struct Writer {
+    xml220: bool,
     out: String,
 }
 
@@ -262,7 +268,7 @@ impl Writer {
             e.name.clone()
         };
         if e.fixed {
-            for (p, ns) in SETTINGS_ROOT.iter().filter(|(p, _)| !p.is_empty() && *p != "xs" && *p != "xsi") {
+            for (p, ns) in settings_root(self.xml220).filter(|(p, _)| !p.is_empty() && *p != "xs" && *p != "xsi") {
                 decl.push((p.to_string(), ns.to_string()));
                 scope.push((p.to_string(), ns.to_string()));
             }
@@ -342,6 +348,14 @@ struct Fix<'a> {
     svg_used: std::cell::Cell<bool>,
 }
 
+/// В 2.20 данные картинки находятся непосредственно в тексте v8ui:Picture.
+/// Такие экземпляры, как и загружаемые из отдельного файла в 2.21, не объединяются.
+fn inline_picture(e: &El) -> bool {
+    (e.text.as_ref().is_some_and(|t| !t.is_empty())
+        && e.attrs.iter().any(|a| a.ns == XSI && a.local == "type" && matches!(&a.val, Val::Q(q) if q.ns == V8UI && q.local == "Picture")))
+        || e.kids.iter().any(inline_picture)
+}
+
 impl Fix<'_> {
     fn run(&mut self, e: &mut El, in_tail: bool) -> R<()> {
         let mut nk = Vec::with_capacity(e.kids.len());
@@ -362,10 +376,10 @@ impl Fix<'_> {
                 let own = self.svg_used.get();
                 self.svg_used.set(svg_before || own);
                 // одинаковые оформления платформа хранит один раз (номер — первого такого)
-                let key = if own {
+                let key = if own || inline_picture(&a) {
                     format!("\u{1}{}", self.apps.len())
                 } else {
-                    let mut w = Writer { out: String::new() };
+                    let mut w = Writer { xml220: self.x.xml220, out: String::new() };
                     let scope: NsMap = vec![(String::new(), String::new()), ("xs".into(), XS.into()), ("xsi".into(), XSI.into())];
                     w.el(&a, &scope, 2);
                     w.out
@@ -392,6 +406,12 @@ impl Fix<'_> {
     }
 
     fn value(&self, e: &mut El) -> R<()> {
+        // Обратный обход пар соответствия, как при выгрузке в xml/dcs.rs.
+        if e.attrs.iter().any(|a| a.ns == XSI && a.local == "type" && matches!(&a.val, Val::Q(q) if q.ns == V8 && q.local == "Map"))
+            && e.kids.iter().all(|k| k.ns == V8 && k.name == "pair")
+        {
+            e.kids.reverse();
+        }
         // в описании типов платформа хранит сначала типы по имени (как в XML), затем TypeId по возрастанию
         let is_t = |k: &El| k.ns == V8 && (k.name == "Type" || k.name == "TypeId");
         if e.kids.iter().any(|k| k.ns == V8 && k.name == "TypeId") {
@@ -517,7 +537,7 @@ pub fn record(src: &str, x: &Index, svg: Option<&[u8]>) -> R<(Rec, bool)> {
         main.push(k);
     }
     let file = |kids: Vec<El>, apps: Vec<El>| -> String {
-        let mut w = Writer { out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<SchemaFile xmlns=\"\" xmlns:xs=\"{XS}\" xmlns:xsi=\"{XSI}\">\r\n") };
+        let mut w = Writer { xml220: x.xml220, out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<SchemaFile xmlns=\"\" xmlns:xs=\"{XS}\" xmlns:xsi=\"{XSI}\">\r\n") };
         let scope: NsMap = vec![(String::new(), String::new()), ("xs".into(), XS.into()), ("xsi".into(), XSI.into())];
         let mut d = El::new(SCH, "dataCompositionSchema");
         d.kids = kids;
@@ -530,11 +550,11 @@ pub fn record(src: &str, x: &Index, svg: Option<&[u8]>) -> R<(Rec, bool)> {
     };
     let mut parts = vec![file(main, vec![])];
     for st in sets {
-        let mut w = Writer { out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings") };
-        for (p, ns) in SETTINGS_ROOT {
+        let mut w = Writer { xml220: x.xml220, out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings") };
+        for (p, ns) in settings_root(x.xml220) {
             w.out += &if p.is_empty() { format!(" xmlns=\"{ns}\"") } else { format!(" xmlns:{p}=\"{ns}\"") };
         }
-        let scope: NsMap = SETTINGS_ROOT.iter().map(|(p, n)| (p.to_string(), n.to_string())).collect();
+        let scope: NsMap = settings_root(x.xml220).map(|(p, n)| (p.to_string(), n.to_string())).collect();
         if st.kids.is_empty() {
             w.out += "/>";
         } else {
@@ -564,7 +584,7 @@ pub fn record(src: &str, x: &Index, svg: Option<&[u8]>) -> R<(Rec, bool)> {
 /// Настройки компоновки `src` (корень — любой элемент, его дети — элементы настроек: условное оформление формы…) →
 /// часть `<Settings>` так, как ее пишет сериализатор платформы (как у настроек варианта схемы).
 pub fn settings_part(src: &str, x: &Index) -> R<String> {
-    part(src, x, "Settings", SETTINGS_ROOT)
+    part(src, x, "Settings", &settings_root(x.xml220).collect::<Vec<_>>())
 }
 
 /// Значение-объект настроек (`src` — как у `settings_part`) так, как его пишет сериализатор XDTO значением в записи
@@ -583,7 +603,7 @@ fn part(src: &str, x: &Index, root: &str, decl: &[(&str, &str)]) -> R<String> {
     let mut st = parse(src)?;
     let mut fix = Fix { x, apps: Vec::new(), keys: Vec::new(), svg: None, svg_used: Default::default() };
     fix.run(&mut st, false)?;
-    let mut w = Writer { out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<{root}") };
+    let mut w = Writer { xml220: x.xml220, out: format!("{BOM}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<{root}") };
     for (p, ns) in decl {
         w.out += &if p.is_empty() { format!(" xmlns=\"{ns}\"") } else { format!(" xmlns:{p}=\"{ns}\"") };
     }
@@ -623,6 +643,22 @@ mod tests {
         // одно оформление на две ячейки
         assert_eq!(t.matches("<dcsat:appIndex>0</dcsat:appIndex>").count(), 2, "{t}");
         assert_eq!(t.matches("xsi:type=\"TableCellAppearance\"").count(), 1, "{t}");
+    }
+
+    #[test]
+    fn settings_in_220_reverse_map_and_preserve_picture_instances() {
+        let idx = Index { xml220: true, ..Index::default() };
+        let pair = |n| format!(r#"<v8:pair><v8:Key xsi:type="xs:decimal">{n}</v8:Key><v8:Value xsi:nil="true"/></v8:pair>"#);
+        let src = format!(r#"<x xmlns:v8="{V8}" xmlns:xs="{XS}" xmlns:xsi="{XSI}"><v8:Value xsi:type="v8:Map">{}{}</v8:Value></x>"#, pair(1), pair(2));
+        let part = settings_part(&src, &idx).unwrap();
+        assert!(!part.contains("xmlns:pal="));
+        assert!(part.find(">2</v8:Key>").unwrap() < part.find(">1</v8:Key>").unwrap());
+        assert!(settings_part(&src, &Index::default()).unwrap().contains("xmlns:pal="));
+        let cell = r#"<dcsat:tableCell><dcsat:appearance><dcsat:value xsi:type="v8ui:Picture">AQID</dcsat:value></dcsat:appearance></dcsat:tableCell>"#;
+        let src = format!(r#"<DataCompositionSchema xmlns="{SCH}" xmlns:dcsat="{AT}" xmlns:xsi="{XSI}" xmlns:v8ui="{V8UI}"><template>{cell}{cell}</template></DataCompositionSchema>"#);
+        let (Rec::Raw(b), used) = record(&src, &idx, None).unwrap() else { panic!() };
+        assert!(!used);
+        assert_eq!(String::from_utf8_lossy(&b).matches("xsi:type=\"TableCellAppearance\"").count(), 2);
     }
 
     #[test]

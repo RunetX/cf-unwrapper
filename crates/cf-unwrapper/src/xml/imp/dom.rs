@@ -25,6 +25,24 @@ pub enum Kid {
 }
 
 impl El {
+    /// Корневые атрибуты выгрузки. В 2.20 нет палитры 8.5, остальные
+    /// пространства имён сверяем полностью, включая значения префиксов.
+    pub(crate) fn schema<'a>(&self, attrs: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+        let old = self.attr("version") == Some("2.20");
+        let mut count = 0;
+        for (name, value) in attrs {
+            if old && name == "xmlns:pal" {
+                continue;
+            }
+            count += 1;
+            let want = if old && name == "version" && value == "2.21" { "2.20" } else { value };
+            if self.attr(name) != Some(want) {
+                return false;
+            }
+        }
+        self.attrs.len() == count
+    }
+
     /// Новый элемент (правка дерева формы); без пробелов между детьми — загрузка их не читает.
     pub fn new(name: &str, attrs: &[(&str, &str)], kids: Vec<Kid>) -> El {
         let n = attrs.len();
@@ -388,6 +406,17 @@ fn unescape(s: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml_220_has_no_palette_but_checks_other_namespaces() {
+        let valid = |t: &str| parse(t).unwrap().schema([("xmlns", "root"), ("xmlns:pal", "palette"), ("version", "2.21")]);
+        assert!(valid(r#"<Doc xmlns="root" version="2.20"/>"#));
+        assert!(valid(r#"<Doc xmlns="root" version="2.21" xmlns:pal="palette"/>"#));
+        assert!(!valid(r#"<Doc xmlns="other" version="2.20"/>"#));
+        assert!(!valid(r#"<Doc xmlns="root" version="2.20" extra="1"/>"#));
+        assert!(!valid(r#"<Doc xmlns="root" version="2.21"/>"#));
+        assert!(!valid(r#"<Doc xmlns="root" version="2.19"/>"#));
+    }
 
     #[test]
     fn parses_and_tracks_reads() {

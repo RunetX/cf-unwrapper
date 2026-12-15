@@ -158,20 +158,30 @@ fn picture(p: &El, name: &str, pics: &Pictures, used: &mut Vec<String>) -> Resul
     if !pic.attrs.is_empty() {
         return Err(err(pic, "атрибуты картинки"));
     }
-    let Some(abs) = pic.child("Abs") else {
+    let Some(src) = pic.child("Abs").or_else(|| pic.child("Ref")) else {
         pic.text()?;
         return Ok((size, l(vec![a("4"), a("0"), l(vec![a("0")]), s(""), a("-1"), a("-1"), a("1"), a("0"), s("")])));
     };
     let lt = pic.req("LoadTransparent")?;
-    for e in [abs, lt] {
+    for e in [src, lt] {
         if e.attr("xmlns") != Some(READABLE) || e.attrs.len() != 1 {
             return Err(err(e, "xmlns"));
         }
     }
-    if pic.elems().count() != 2 || lt.text()? != "false" {
+    if pic.elems().count() != 2 {
+        return Err(err(pic, "состав картинки"));
+    }
+    if src.name == "Ref" {
+        let v = src.text()?;
+        let name = v.strip_prefix("StdPicture.").ok_or_else(|| err(src, "не стандартная картинка"))?;
+        let (id, _) = crate::xml::graph::std_pictures().find(|(_, n)| *n == name).ok_or_else(|| err(src, "неизвестная стандартная картинка"))?;
+        let key = if id.starts_with('-') { l(vec![a(*id)]) } else { l(vec![a("0"), a(*id)]) };
+        return Ok((size, l(vec![a("4"), a("1"), key, s(""), a("-1"), a("-1"), boolean(lt)?, a("0"), s("")])));
+    }
+    if lt.text()? != "false" {
         return Err(err(pic, "картинка не как в схемах БП"));
     }
-    let file = abs.text()?;
+    let file = src.text()?;
     let data = pics(name, &file)?;
     used.push(format!("{name}/{file}"));
     let b64 = super::payload::base64_atom(&data);
@@ -181,18 +191,23 @@ fn picture(p: &El, name: &str, pics: &Pictures, used: &mut Vec<String>) -> Resul
 /// Заголовок `{4,<id>,<заголовок>,"<имя>",<порядок обхода>}` и оформление
 /// `{7,<фон>,<линия>,<текст>,<шрифт>,<подсказка>,<гор.>,<верт.>,<картинка>,<Z>,<гиперссылка>,<прозрачность>,<группа?>,0}`
 /// (группа везде 0 — место не установлено, другое значение — отказ).
-fn common(id: &str, p: &El) -> Result<(Node, Node), String> {
+fn common(id: &str, p: &El, old: bool) -> Result<(Node, Node), String> {
     let h = l(vec![a("4"), a(id), ml(p.req("Title")?)?, s(p.text_of("Name")?), a(num_of(p, "TabOrder")?)]);
     if num_of(p, "GroupNumber")? != "0" {
         return Err(err(p, "номер группы не 0 не загружается"));
     }
     let b = |t: &str| -> Result<Node, String> { boolean(p.req(t)?) };
+    let paint = |t: &str| -> Result<Node, String> {
+        let c = color(p.req(t)?)?;
+        Ok(if old { super::ui::color_83(c) } else { c })
+    };
+    let face = font(p.req("Font")?)?;
     let v = l(vec![
         a("7"),
-        color(p.req("BackColor")?)?,
-        color(p.req("LineColor")?)?,
-        color(p.req("TextColor")?)?,
-        font(p.req("Font")?)?,
+        paint("BackColor")?,
+        paint("LineColor")?,
+        paint("TextColor")?,
+        if old { super::ui::font_83(face) } else { face },
         ml(p.req("ToolTip")?)?,
         tok(p.req("HorizontalAlign")?, &[("0", "Left"), ("1", "Center"), ("2", "Right")])?,
         tok(p.req("VerticalAlign")?, &[("0", "Top"), ("1", "Center"), ("2", "Bottom")])?,
@@ -297,16 +312,12 @@ pub fn record(doc: &El, x: &Index, pics: &Pictures) -> Result<(Rec, Vec<String>)
     if doc.name != "GraphicalSchema" {
         return Err("корень не <GraphicalSchema>".into());
     }
-    for (k, v) in NS {
-        if doc.attr(k) != Some(v) {
-            return Err(format!("<GraphicalSchema>: {k} не {v:?}"));
-        }
-    }
-    if doc.attrs.len() != NS.len() {
-        return Err("<GraphicalSchema>: лишние атрибуты".into());
+    if !doc.schema(NS.iter().copied()) {
+        return Err("<GraphicalSchema>: неверные атрибуты или версия".into());
     }
     let mut used = Vec::new();
-    let mut head = vec![a("1"), color(doc.req("BackColor")?)?, boolean(doc.req("GridEnabled")?)?, a(num_of(doc, "GridHorizontalStep")?), a(num_of(doc, "GridVerticalStep")?), tok(doc.req("DrawGridMode")?, &[("0", "None"), ("1", "Dots"), ("2", "Chess"), ("3", "Lines")])?];
+    let bg = color(doc.req("BackColor")?)?;
+    let mut head = vec![a("1"), if x.xml220 { super::ui::color_83(bg) } else { bg }, boolean(doc.req("GridEnabled")?)?, a(num_of(doc, "GridHorizontalStep")?), a(num_of(doc, "GridVerticalStep")?), tok(doc.req("DrawGridMode")?, &[("0", "None"), ("1", "Dots"), ("2", "Chess"), ("3", "Lines")])?];
     let pp: Vec<&El> = doc.req("PrintParameters")?.elems().collect();
     head.push(a(pp.len().to_string()));
     for p in pp {
@@ -339,7 +350,7 @@ pub fn record(doc: &El, x: &Index, pics: &Pictures) -> Result<(Rec, Vec<String>)
         ids.push(id.parse::<i64>().map_err(|_| err(it, "id"))?);
         let p = it.req("Properties")?;
         let name = p.text_of("Name")?;
-        let (h, v) = common(id, p)?;
+        let (h, v) = common(id, p, x.xml220)?;
         let (kind, node) = match it.name.as_str() {
             "Decoration" => {
                 if it.attrs.len() != 1 {
@@ -377,7 +388,7 @@ pub fn record(doc: &El, x: &Index, pics: &Pictures) -> Result<(Rec, Vec<String>)
                 let mut body = vec![v, a("6")];
                 pairs(&mut body, &pts);
                 body.push(line(p.req("Line")?)?);
-                body.push(tok(p.req("TextLocation")?, &[("0", "FirstSegment")])?);
+                body.push(tok(p.req("TextLocation")?, &[("0", "FirstSegment"), ("1", "Middle")])?);
                 let c = p.req("Connect")?;
                 let end = |tag: &str| -> Result<(String, String, Option<String>), String> {
                     let e = c.req(tag)?;

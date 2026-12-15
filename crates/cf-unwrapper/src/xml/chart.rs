@@ -363,54 +363,101 @@ fn time_scale(x: &mut X, n: Option<&Node>, ns: bool) -> R<()> {
     Ok(())
 }
 
-/// Планировщик `{8,0,0,цвета рамки, фона, текста, линий,шрифт,начало и конец периода отображения,3 флажка,формат
-/// заголовков переноса шкалы,единица и повтор периодического варианта,отступы переноса,шкала времени,11 полей,рамка,
-/// тип текста новых элементов}`. Образец один (КонтактныеЛица.ФормаЛиды, все значения по умолчанию): поля, которые
-/// в нем не менялись, сверяются с ним — иначе отказ. Строки элементов `<Settings xsi:type="pl:Planner">` с отступа 0.
+/// Элементы планировщика версии 3 без картинки и значения. Данные и текст в записи
+/// располагаются до атрибутов отображения, подсказка — после флагов исключений.
+fn planner_item(x: &mut X, n: &Node) -> R<()> {
+    let v = n.list();
+    if v.len() != 21
+        || v[0].atom() != Some("3")
+        || short(&v[1]) != r#"{"U"}"#
+        || short(&v[2]) != r#"{4,0,{0},"",-1,-1,1,0,""}"#
+        || short(&v[12]) != "{0}"
+        || [10, 13, 14, 18, 19].iter().any(|&k| v[k].atom() != Some("0"))
+    {
+        return Err("планировщик: неподдерживаемый состав элемента".into());
+    }
+    x.open("item");
+    x.raw("<pl:value xsi:nil=\"true\"/>");
+    x.leaf("text", &esc(v[5].str().ok_or("планировщик: текст элемента")?));
+    x.leaf("tooltip", &esc(v[15].str().ok_or("планировщик: подсказка")?));
+    x.leaf("begin", &date(v.get(3))?);
+    x.leaf("end", &date(v.get(4))?);
+    for (k, tag) in [(6, "borderColor"), (7, "backColor"), (8, "textColor")] {
+        x.color(tag, v.get(k))?;
+    }
+    x.font("font", v.get(9))?;
+    x.leaf("dimensionValues", "");
+    x.leaf("replacementDate", &date(v.get(11))?);
+    x.leaf("deleted", "false");
+    x.leaf("id", v[16].atom().filter(|s| brace::is_guid(s)).ok_or("планировщик: id элемента")?);
+    x.leaf("textFormatted", "false");
+    x.border("border", v.get(17))?;
+    x.en("editMode", v.get(20), &[(3, "EnableEdit")])?;
+    x.close("item");
+    Ok(())
+}
+
+/// Планировщик версии 8: коллекция элементов, коллекция измерений, общие
+/// настройки со шкалой времени, коллекция периодов, параметры отображения.
 pub fn planner(c: &[Node]) -> R<Vec<String>> {
     let mut x = X { p: "pl", lines: Vec::new(), depth: 0 };
-    let fixed = |k: usize, v: &str| -> R<()> {
-        match c.get(k).map(short) {
-            Some(s) if s == v => Ok(()),
-            s => Err(format!("планировщик: поле {k} = {} не сверено", s.unwrap_or_default())),
-        }
-    };
-    if c.len() != 32 {
-        return Err(format!("планировщик: {} полей не сверено", c.len()));
+    let bad = || format!("планировщик: неверный состав записи ({} полей)", c.len());
+    let count = |n| usize::try_from(int(n)?).map_err(|_| bad());
+    if c.first().and_then(Node::atom) != Some("8") {
+        return Err(bad());
     }
-    for (k, v) in [(0, "8"), (1, "0"), (2, "0")] {
-        fixed(k, v)?;
+    let items = count(c.get(1))?;
+    let rest = c.get(2..).filter(|v| items <= v.len()).ok_or_else(bad)?;
+    for item in &rest[..items] {
+        planner_item(&mut x, item)?;
     }
-    for (k, tag) in [(3, "borderColor"), (4, "backColor"), (5, "textColor"), (6, "lineColor")] {
+    let c = &rest[items..];
+    if c.first().and_then(Node::atom) != Some("0") {
+        return Err("планировщик: измерения не поддерживаются".into());
+    }
+    for (k, tag) in [(1, "borderColor"), (2, "backColor"), (3, "textColor"), (4, "lineColor")] {
         x.color(tag, c.get(k))?;
     }
-    x.font("font", c.get(7))?;
-    x.leaf("beginOfRepresentationPeriod", &date(c.get(8))?);
-    x.leaf("endOfRepresentationPeriod", &date(c.get(9))?);
-    x.b("alignElementsOfTimeScale", c.get(10))?;
-    x.b("displayTimeScaleWrapHeaders", c.get(11))?;
-    x.b("displayWrapHeaders", c.get(12))?;
-    x.ml("timeScaleWrapHeadersFormat", c.get(13))?;
-    x.en("periodicVariantUnit", c.get(14), TIME_UNIT)?;
-    x.i("periodicVariantRepetition", c.get(15))?;
-    x.i("timeScaleWrapBeginIndent", c.get(16))?;
-    x.i("timeScaleWrapEndIndent", c.get(17))?;
-    time_scale(&mut x, c.get(18), true)?;
-    // Поля 19–29 в образце: 0,0,0,0,0,1,1,0,0,2,2 — какие из 19–23 отвечают за три свойства ниже, не различить.
-    for (k, v) in [(19, "0"), (20, "0"), (21, "0"), (22, "0"), (23, "0"), (24, "1"), (25, "1"), (26, "0"), (27, "0"), (28, "2"), (29, "2"), (31, "0")] {
-        fixed(k, v)?;
+    x.font("font", c.get(5))?;
+    x.leaf("beginOfRepresentationPeriod", &date(c.get(6))?);
+    x.leaf("endOfRepresentationPeriod", &date(c.get(7))?);
+    x.b("alignElementsOfTimeScale", c.get(8))?;
+    x.b("displayTimeScaleWrapHeaders", c.get(9))?;
+    x.b("displayWrapHeaders", c.get(10))?;
+    x.ml("timeScaleWrapHeadersFormat", c.get(11))?;
+    x.en("periodicVariantUnit", c.get(12), TIME_UNIT)?;
+    x.i("periodicVariantRepetition", c.get(13))?;
+    x.i("timeScaleWrapBeginIndent", c.get(14))?;
+    x.i("timeScaleWrapEndIndent", c.get(15))?;
+    time_scale(&mut x, c.get(16), true)?;
+    let periods = count(c.get(17))?;
+    let rest = c.get(18..).filter(|v| periods <= v.len()).ok_or_else(bad)?;
+    for period in &rest[..periods] {
+        let p = period.list();
+        if p.len() != 4 || p[0].atom() != Some("1") || p[3].atom() != Some("0") {
+            return Err(bad());
+        }
+        x.open("period");
+        x.leaf("begin", &date(p.get(1))?);
+        x.leaf("end", &date(p.get(2))?);
+        x.close("period");
     }
-    x.leaf("displayCurrentDate", "false");
-    x.leaf("itemsTimeRepresentation", "DontDisplay");
-    x.leaf("itemsBehaviorWhenSpaceInsufficient", "CollapseItems");
-    x.leaf("autoMinColumnWidth", "true");
-    x.leaf("autoMinRowHeight", "true");
-    x.leaf("minColumnWidth", "0");
-    x.leaf("minRowHeight", "0");
-    x.leaf("fixDimensionsHeader", "auto");
-    x.leaf("fixTimeScaleHeader", "auto");
-    x.border("border", c.get(30))?;
-    x.leaf("newItemsTextType", "String");
+    let t = &rest[periods..];
+    if t.len() != 12 || t[0].atom() != Some("0") {
+        return Err(bad());
+    }
+    x.b("displayCurrentDate", t.get(1))?;
+    x.en("itemsTimeRepresentation", t.get(2), &[(0, "DontDisplay"), (1, "BeginTime")])?;
+    x.en("itemsBehaviorWhenSpaceInsufficient", t.get(3), &[(0, "CollapseItems")])?;
+    x.b("autoMinColumnWidth", t.get(4))?;
+    x.b("autoMinRowHeight", t.get(5))?;
+    x.i("minColumnWidth", t.get(6))?;
+    x.i("minRowHeight", t.get(7))?;
+    let flag = &[(0, "false"), (1, "true"), (2, "auto")];
+    x.en("fixDimensionsHeader", t.get(8), flag)?;
+    x.en("fixTimeScaleHeader", t.get(9), flag)?;
+    x.border("border", t.get(10))?;
+    x.en("newItemsTextType", t.get(11), &[(0, "String")])?;
     Ok(x.lines)
 }
 
@@ -961,7 +1008,8 @@ fn body7x(c: &[Node], p: &str, ver: u32, sources: &[Node], cell: &Cells) -> R<Ve
         s.fixed(v)?;
     }
     let pal = s.next()?;
-    for v in ["{0,14,{3,4,{0}},{3,4,{0}},0,0}", "0", "0"] {
+    let bands_pal = s.next()?;
+    for v in ["0", "0"] {
         s.fixed(v)?;
     }
     let hints = s.next()?;
@@ -1244,16 +1292,18 @@ fn body7x(c: &[Node], p: &str, ver: u32, sources: &[Node], cell: &Cells) -> R<Ve
     }
     // colorPaletteDescription (FUN_1801dd9d0): colorPalette — если вид не Auto; цвета градиента, их число и своя палитра
     // встречены только по умолчанию — иначе отказ
-    match pal.list() {
-        [z, k, a, b, m, n] if z.atom() == Some("0") && short(a) == "{3,4,{0}}" && short(b) == "{3,4,{0}}" && m.atom() == Some("0") && n.atom() == Some("0") => {
-            let k = int(Some(k))?;
-            if k != 14 {
-                x.open("colorPaletteDescription");
-                x.leaf("colorPalette", PALETTE.get(k as usize).ok_or_else(|| format!("диаграмма: палитра {k}"))?);
-                x.close("colorPaletteDescription");
+    for (tag, pal) in [("colorPaletteDescription", pal), ("referenceBandsColorPaletteDescription", bands_pal)] {
+        match pal.list() {
+            [z, k, a, b, m, n] if z.atom() == Some("0") && short(a) == "{3,4,{0}}" && short(b) == "{3,4,{0}}" && m.atom() == Some("0") && n.atom() == Some("0") => {
+                let k = int(Some(k))?;
+                if k != 14 {
+                    x.open(tag);
+                    x.leaf("colorPalette", PALETTE.get(k as usize).ok_or_else(|| format!("диаграмма: палитра {k}"))?);
+                    x.close(tag);
+                }
             }
+            _ => return Err(format!("диаграмма: описание палитры {} не сверено", short(pal))),
         }
-        _ => return Err(format!("диаграмма: описание палитры {} не сверено", short(pal))),
     }
     Ok(x.lines)
 }
@@ -1380,35 +1430,23 @@ pub fn gantt(o: &[Node], p: &str) -> R<Vec<String>> {
     // Поле 28 — showPointsText: 1 Show, 0 Auto (8.5, АнализЖурналаРегистрации — выгрузка платформы).
     // Поле 31 (версия 19) — textPlacement (GanttChartTextPlacementType, chart.dll FUN_1800de410).
     // Поле 30 — булево: чтение FUN_18021ce90 его отбрасывает, запись FUN_18021c750 пишет true — в XML его нет (ЗУП: 0).
-    let tail = if g.len() == 33 { "{{0,0,0},_,~DATA~,_,_,0}" } else { "{{0,0,0},_,~DATA~,_}" };
-    let data_code=g.get(29).and_then(Node::atom).filter(|v|matches!(*v,"0"|"1"|"2")).unwrap_or("");
-    let tail=tail.replace("~DATA~",data_code);
-    let dropped = match g.get(30).and_then(Node::atom) {
-        Some(b @ ("0" | "1")) => b,
-        _ => "",
-    };
-    let (show_points, text) = if v18 {
-        let (show, k) = match g[28].atom() {
-            Some("1") => ("Show", "1"),
-            Some("0") => ("Auto", "0"),
-            _ => ("", ""),
-        };
-        let (text, t) = match g.get(31).and_then(Node::atom) {
-            Some("1") => ("Cut", "1"),
-            Some("2") => ("Wrap", "2"),
-            _ => ("Auto", "0"),
-        };
-        if short(&Node::List(g[27..].to_vec())) != tail.replacen('_', k, 1).replacen('_', dropped, 1).replacen('_', t, 1) {
+    if v18 {
+        if short(&g[27]) != "{0,0,0}" || !matches!(g[30].atom(), Some("0" | "1")) {
             return Err(format!("диаграмма Ганта: хвост {} не сверен", short(&Node::List(g[27..].to_vec()))));
         }
-        (show, text)
+        x.en("showPointsText", g.get(28), &[(0, "Auto"), (1, "Show")])?;
+        x.en("showData", g.get(29), &[(0, "Auto"), (1, "Show"), (2, "DontShow")])?;
     } else {
-        ("Auto", "Auto")
-    };
-    x.leaf("showPointsText", show_points);
-    x.leaf("showData",match data_code {"1"=>"Show","2"=>"DontShow",_=>"Auto"});
-    x.leaf("textPlacement", text);
-    x.leaf("intervalTextRepresentation", "Auto");
+        x.leaf("showPointsText", "Auto");
+        x.leaf("showData", "Auto");
+    }
+    if g.len() == 33 {
+        x.en("textPlacement", g.get(31), &[(0, "Auto"), (1, "Cut"), (2, "Wrap")])?;
+        x.en("intervalTextRepresentation", g.get(32), &[(0, "Auto"), (1, "Show")])?;
+    } else {
+        x.leaf("textPlacement", "Auto");
+        x.leaf("intervalTextRepresentation", "Auto");
+    }
     Ok(x.lines)
 }
 

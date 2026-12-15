@@ -11,11 +11,11 @@ use crate::meta::Item;
 const NUM: &[(&str, &str)] = &[];
 const USE: &[(&str, &str)] = &[("0", "DontUse"), ("1", "Use")];
 const CHECK: &[(&str, &str)] = &[("0", "DontCheck"), ("1", "ShowError")];
-const LOCK: &[(&str, &str)] = &[("0", "Automatic"), ("1", "Managed"), ("2", "AutomaticAndManaged")];
-const EDIT_TYPE: &[(&str, &str)] = &[("0", "InList"), ("1", "InDialog"), ("2", "BothWays")];
+pub(super) const LOCK: &[(&str, &str)] = &[("0", "Automatic"), ("1", "Managed"), ("2", "AutomaticAndManaged")];
+pub(super) const EDIT_TYPE: &[(&str, &str)] = &[("0", "InList"), ("1", "InDialog"), ("2", "BothWays")];
 const CHOICE_MODE: &[(&str, &str)] = &[("0", "FromForm"), ("1", "QuickChoice"), ("2", "BothWays")];
-const CREATE_ON_INPUT: &[(&str, &str)] = &[("0", "Auto"), ("1", "DontUse"), ("2", "Use")];
-const HISTORY_ON_INPUT: &[(&str, &str)] = &[("0", "Auto"), ("1", "DontUse")];
+pub(super) const CREATE_ON_INPUT: &[(&str, &str)] = &[("0", "Auto"), ("1", "DontUse"), ("2", "Use")];
+pub(super) const HISTORY_ON_INPUT: &[(&str, &str)] = &[("0", "Auto"), ("1", "DontUse")];
 const ALLOWED_LENGTH: &[(&str, &str)] = &[("0", "Fixed"), ("1", "Variable")];
 const STRING_OR_NUMBER: &[(&str, &str)] = &[("0", "Number"), ("1", "String")];
 const PRESENTATION: &[(&str, &str)] = &[("0", "AsCode"), ("1", "AsDescription")];
@@ -23,9 +23,9 @@ const PREDEFINED_UPDATE: &[(&str, &str)] = &[("0", "Auto"), ("1", "AutoUpdate"),
 const INDEXING: &[(&str, &str)] = &[("0", "DontIndex"), ("1", "Index"), ("2", "IndexWithAdditionalOrder")];
 const ITEM_USE: &[(&str, &str)] = &[("0", "ForItem"), ("1", "ForFolder"), ("2", "ForFolderAndItem")];
 // режимы ввода по строке `{<поиск>,<полнотекстовый>,<получение данных>}`; у старых записей списка нет — Begin, DontUse, Directly
-const SEARCH_MODE: &[(&str, &str)] = &[("1", "Begin"), ("2", "AnyPart")];
+pub(super) const SEARCH_MODE: &[(&str, &str)] = &[("1", "Begin"), ("2", "AnyPart")];
 const FULL_TEXT_ON_INPUT: &[(&str, &str)] = &[("1", "Use"), ("2", "DontUse")];
-const DATA_GET_MODE: &[(&str, &str)] = &[("0", "Directly"), ("1", "Background")];
+pub(super) const DATA_GET_MODE: &[(&str, &str)] = &[("0", "Directly"), ("1", "Background")];
 
 /// Таблица свойств класса; `None` — класс не из этого семейства.
 pub fn table(class: &str) -> Option<&'static [(&'static str, P)]> {
@@ -495,7 +495,7 @@ pub fn owner(x: &Index, root: &Node) -> String {
 const FIELD_REF: &str = "60ea359f-3a6e-48bb-8e71-d2a457572918";
 
 /// Поля `{1,{0,N,{"#",60ea359f-…,{-код}|{0,<uuid>}},...}}` (ввод по строке, поля блокировки) → `<xr:Field>`.
-fn fields(w: &mut W, x: &Index, tag: &str, root: &Node, path: &[usize]) {
+pub(super) fn fields(w: &mut W, x: &Index, tag: &str, root: &Node, path: &[usize]) {
     let owner = owner(x, root);
     let items = root.at(path).and_then(|n| n.get(1)).map(Node::list).and_then(|l| l.get(2..)).unwrap_or_default();
     if items.is_empty() {

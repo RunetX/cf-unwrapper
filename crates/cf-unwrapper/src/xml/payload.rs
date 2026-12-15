@@ -38,7 +38,23 @@ pub fn files(cfg: &Config, index: &super::common::Index, old: bool, it: &Item, e
                 None
             }
         },
-        "Package" | "ParentConfigurations" | "MobileClientSignature" => Some(vec![(format!("{role}.bin"), raw(cfg, entry)?)]),
+        "Package" | "MobileClientSignature" => Some(vec![(format!("{role}.bin"), raw(cfg, entry)?)]),
+        "ParentConfigurations" => {
+            let info = raw(cfg, entry)?;
+            let suppliers = super::suppliers::suppliers(&cfg.root_id, &info);
+            let mut files = vec![(format!("{role}.bin"), info)];
+            match suppliers {
+                Err(e) => rejected.push(e),
+                Ok(items) => for item in items {
+                    let data = raw(cfg, &item.record).ok_or_else(|| format!("нет записи {}", item.record));
+                    match data.and_then(|b| super::suppliers::unpack(&b)) {
+                        Ok(cf) => files.push((item.file, cf)),
+                        Err(e) => rejected.push(format!("{}: {e}", item.file)),
+                    }
+                },
+            }
+            Some(files)
+        }
         "WSDefinition" => wsdl(&raw(cfg, entry)?, rejected),
         "Help" => html(&cfg.entry_text(entry)?, "Help", &|id| md_path(cfg, id), rejected),
         // Модуль без текста (только «image» — поставлен без исходников) и форма обычного приложения
@@ -280,6 +296,7 @@ const FORM_ITEM: &str = "02023637-7868-4a5f-8576-835a76e0c9ba";
 /// Первый индекс пути — смещение от позиции имени, она у разных версий записи разная.
 const FORM_PICTURES: &[(&str, &[usize], &str)] = &[
     ("77ffcc29-7f2d-4223-b22f-19666e7250ba", &[33, 5], "ValuesPicture"), // поле
+    ("77ffcc29-7f2d-4223-b22f-19666e7250ba", &[33, 20], "ChoiceButtonPicture"), // поле ввода
     ("77ffcc29-7f2d-4223-b22f-19666e7250ba", &[23], "HeaderPicture"),
     ("3d3cb80c-508b-41fa-8a18-680cdf5f1712", &[12, 1], "Picture"), // декорация
     ("a9f3b1ac-f51b-431e-b102-55a69acdecad", &[20], "Picture"), // кнопка
@@ -1063,6 +1080,15 @@ mod tests {
         );
         let t = t.as_str();
         assert_eq!(form_pictures(t), [("Form/Items/Кн/Picture.gif".to_string(), b"GIF89a".to_vec())]);
+    }
+
+    #[test]
+    fn input_field_choice_picture() {
+        let pic = r#"{4,3,{0},"",2,3,1,{{#base64:Qk0=}},0,""}"#;
+        let sub = format!("{{{}{pic}}}", "0,".repeat(20));
+        let field = format!(r#"{{37,{{9,{FORM_ITEM}}},0,0,0,2,"Поле",{}{sub}}}"#, "0,".repeat(32));
+        let text = format!("{{77ffcc29-7f2d-4223-b22f-19666e7250ba,{field}}}");
+        assert_eq!(form_pictures(&text), [("Form/Items/Поле/ChoiceButtonPicture.bmp".to_string(), b"BM".to_vec())]);
     }
 
     #[test]

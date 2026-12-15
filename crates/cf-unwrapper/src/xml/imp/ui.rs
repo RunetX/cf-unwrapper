@@ -35,6 +35,30 @@ pub fn color(t: &str) -> Option<Node> {
     Some(l(vec![a("4"), a(kind), l(vec![a(v)]), a(kind)]))
 }
 
+/// Формат цвета до 8.5 не дублирует вид палитры в конце.
+pub fn color_83(mut c: Node) -> Node {
+    if let Some(items) = c.list_mut() {
+        if items.len() == 4 && items[0].atom() == Some("4") {
+            items[0] = a("3");
+            items.pop();
+        }
+    }
+    c
+}
+
+/// В 8.3 шрифт версии 7, без заключительного поля абсолютного шрифта.
+pub fn font_83(mut f: Node) -> Node {
+    if let Some(items) = f.list_mut() {
+        if items.first().and_then(Node::atom) == Some("8") {
+            items[0] = a("7");
+            if items.get(1).and_then(Node::atom) == Some("0") && items.last().and_then(Node::atom) == Some("0") {
+                items.pop();
+            }
+        }
+    }
+    f
+}
+
 /// Шрифт из атрибутов `<… xsi:type="v8ui:Font" …>` (атрибуты, кроме xsi:type).
 pub fn font(e: &El) -> Result<Node, String> {
     let at = |k: &str| e.attr(k);
@@ -105,16 +129,20 @@ pub fn font(e: &El) -> Result<Node, String> {
 
 /// Значение элемента стиля `<Value xsi:type="v8ui:Color|Font|Border">` → `{"#",<тип>,<n>,{…},0}`.
 pub fn style_value(e: &El) -> Result<Node, String> {
+    style_value_for(e, false)
+}
+
+pub(crate) fn style_value_for(e: &El, old: bool) -> Result<Node, String> {
     let ty = e.req_attr("xsi:type")?;
     match ty {
         "v8ui:Color" => {
             let t = e.text()?;
             let c = color(&t).ok_or(format!("строка {}: цвет {t:?}", e.line))?;
-            Ok(l(vec![s("#"), a(COLOR), a("2"), c]))
+            Ok(l(vec![s("#"), a(COLOR), a("2"), if old { color_83(c) } else { c }]))
         }
         "v8ui:Font" => {
             e.text()?;
-            Ok(l(vec![s("#"), a(FONT), a("1"), font(e)?, a("0")]))
+            Ok(l(vec![s("#"), a(FONT), a("1"), if old { font_83(font(e)?) } else { font(e)? }, a("0")]))
         }
         "v8ui:Border" => {
             let w = super::tpl::int(e.req_attr("width")?).ok_or("рамка: толщина")?;

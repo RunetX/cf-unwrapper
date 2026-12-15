@@ -103,6 +103,7 @@ pub(super) struct List {
     /// свой запрос со СГРУППИРОВАТЬ ПО: поля вывода «не чистые» (dcs FUN_18030f4b0 снимает флаги использования +0x7f…
     /// +0x85), дети-табличные части их детей не проходят (FUN_180301cf0) — у раскрытия детей без табличных частей
     pub grouped: bool,
+    pub distinct: bool,
 }
 
 fn num_prop(o: &super::super::index::Obj, k: &str) -> i64 {
@@ -115,11 +116,42 @@ fn grouped(text: &str) -> bool {
     crate::query::parse(text).ok().and_then(|b| b.queries.into_iter().rev().find(|q| q.parts.iter().all(|p| p.into.is_none()))).is_some_and(|q| q.parts.iter().any(|p| !p.group.is_empty()))
 }
 
+/// У таблицы внешнего источника четыре части имени. Последняя — имя таблицы, не вид виртуальной таблицы.
+fn virtual_main(main: &str) -> Option<(&str, &str)> {
+    main.rsplit_once('.').filter(|(base, _)| base.contains('.') && !base.starts_with("ExternalDataSource."))
+}
+
 /// Поля корня списка с основной таблицей `main` (`Catalog.Банки`) по порядку доступных полей.
 fn root_fields(x: &Index, main: &str) -> R<Vec<Field>> {
     // движения с субконто регистра бухгалтерии — поля построителя accnt (`records_ext_fields`); генератор текста берет
     // поля с именем (−8 без имени выпадает, см. план обмена)
-    if let Some((base, vt)) = main.rsplit_once('.').filter(|(b, _)| b.contains('.')) {
+    // Список без основной таблицы (либо с неразрешённой ссылкой)
+    // сохраняет только имена недоступных полей из путей формы.
+    if main.is_empty() || main.strip_prefix("1:").is_some_and(crate::brace::is_guid) {
+        return Ok(Vec::new());
+    }
+    if let Some((base, vt)) = virtual_main(main) {
+        if base.starts_with("InformationRegister.") && matches!(vt, "SliceLast" | "SliceFirst") {
+            let table = crate::query::roles::slice_fields(x, base).ok_or_else(|| format!("срез {main} без периодического регистра"))?;
+            return sorted_root(main, table.fields.into_iter().map(|(name, second, _)| Field { name, second }).collect());
+        }
+        if base.starts_with("AccumulationRegister.") && vt == "Balance" {
+            let obj = x.objects.get(base).ok_or_else(|| format!("нет регистра {base}"))?;
+            if obj.props.get("RegisterType").is_none_or(|t| t != "Balance") {
+                return Err(format!("у регистра оборотов нет таблицы {main}"));
+            }
+            let fields = obj.kids.iter().filter_map(|(k,n)| match k.as_str() {
+                "Dimension" => Some(Field { name: n.clone(), second: n.clone() }),
+                "Resource" => Some(Field { name: format!("{n}Balance"), second: format!("{n}Остаток") }),
+                _ => None,
+            }).collect();
+            return sorted_root(main, fields);
+        }
+        if is_tasks_by_executive(base, vt) {
+            let mut fields = root_fields(x, base)?;
+            fields.push(Field { name: "Presentation".into(), second: "Представление".into() });
+            return sorted_root(main, fields);
+        }
         // реквизит в режиме пароля (у прочих таблиц ниже его в корне нет, dcs FUN_1800c4b90) — пара Dr/Cr небалансового
         // поля не выведена; общий реквизит — маска 0xff accnt FUN_1800d86f0 не прослежена: состав корня не выведен — отказ
         // (vt_field своего запроса их видит: поле, которого нет, там — отказ)
@@ -137,6 +169,11 @@ fn root_fields(x: &Index, main: &str) -> R<Vec<Field>> {
     let p = |k: &str| o.props.get(k).map(String::as_str).unwrap_or_default();
     let mut std: Vec<&str> = Vec::new();
     match class {
+        "ExternalDataSource" => match p("TableDataType") {
+            "ObjectData" => std.push("Ref"),
+            "NonobjectData" => {}
+            v => return Err(format!("вид таблицы внешнего источника {main}: {v:?}")),
+        },
         "Catalog" | "ChartOfCharacteristicTypes" => {
             std.extend(["Ref", "DeletionMark", "Predefined", "PredefinedDataName"]);
             if num_prop(o, "CodeLength") > 0 {
@@ -281,7 +318,7 @@ fn root_fields(x: &Index, main: &str) -> R<Vec<Field>> {
     for (k, n) in &o.kids {
         // реквизит в режиме пароля в поля набора не попадает (как `query::dcs::password_dropped`; Пароль плана обмена
         // МобильноеПриложениеТорговыйПредставитель ERP), кроме схемы старой совместимости (там же)
-        if matches!(k.as_str(), "Attribute" | "Dimension" | "Resource" | "TabularSection" | "Column" | "AddressingAttribute" | "AccountingFlag") && (old_schema(x) || !x.password_full.contains(&format!("{main}.{k}.{n}"))) {
+        if matches!(k.as_str(), "Attribute" | "Dimension" | "Resource" | "TabularSection" | "Column" | "AddressingAttribute" | "AccountingFlag" | "Field") && (old_schema(x) || !x.password_full.contains(&format!("{main}.{k}.{n}"))) {
             v.push(Field { name: n.clone(), second: n.clone() });
         }
     }
@@ -365,6 +402,16 @@ fn root_kind(x: &Index, main: &str, name: &str) -> R<Kind> {
     let reft = |full: &str| full.split_once('.').map(|(c, n)| format!("cfg:{c}Ref.{n}")).ok_or_else(|| format!("тип ссылки {full}"));
     // колонка своего запроса — под русским именем стандартного поля (`Т.ВерсияДанных`, ERP СтруктураРабочихЦентров)
     let own = o.kids.iter().any(|(_, n)| n == name);
+    if class == "ExternalDataSource" {
+        if own {
+            return Ok(Kind::Types(attr_types(x, &format!("{main}.Field.{name}"))?));
+        }
+        if name == "Ref" {
+            if let Some((source, table)) = main.strip_prefix("ExternalDataSource.").and_then(|n| n.split_once(".Table.")) {
+                return Ok(Kind::Types(vec![format!("cfg:ExternalDataSourceTableRef.{source}.{table}")]));
+            }
+        }
+    }
     let name = if own { name } else { std_en(name).or((name == "ВерсияДанных").then_some("DataVersion")).unwrap_or(name) };
     match name {
         // ссылка журнала — ссылки регистрируемых документов (roles::journal_ref)
@@ -643,6 +690,10 @@ fn xml_types(t: &[crate::query::resolve::Ty]) -> R<Vec<String>> {
 /// у загрузки их нет. Табличная часть основной таблицы: `LineNumber`, `Ref` (ссылка владельца: фильтр +0x38 ее не
 /// убирает — номера FieldsMap СписокСтатейЗатрат… и ВыгрузкаРегламентированныхОтчетов БП) и реквизиты.
 fn children(x: &Index, kind: &Kind, in_ts: bool) -> R<Vec<Field>> {
+    children_filtered(x, kind, in_ts, false)
+}
+
+fn children_filtered(x: &Index, kind: &Kind, in_ts: bool, distinct: bool) -> R<Vec<Field>> {
     let fld = |n: &str, r: &str| Field { name: n.to_string(), second: r.to_string() };
     let mut v: Vec<Field> = Vec::new();
     let mut date = false;
@@ -674,7 +725,12 @@ fn children(x: &Index, kind: &Kind, in_ts: bool) -> R<Vec<Field>> {
                 let o = x.objects.get(tb).ok_or_else(|| format!("нет таблицы {tb}"))?;
                 // стандартные табличные части плана видов расчета (`calc_std_ts`) — тоже табличные части
                 let ts = |n: &str| o.kids.iter().any(|(k, m)| k == "TabularSection" && m == n) || calc_std_ts(x, tb, n).is_some();
-                let mut f: Vec<Field> = root_fields(x, tb)?.into_iter().filter(|f| f.name != "Ref" && !(no_ts && ts(&f.name))).collect();
+                // Отбор до слияния полей составного типа. Одноимённый реквизит
+                // другой таблицы с конечной длиной строки остаётся доступен.
+                let mut f: Vec<Field> = root_fields(x, tb)?.into_iter().filter(|f| {
+                    f.name != "Ref" && !(no_ts && ts(&f.name))
+                        && !(distinct && x.unlimited_strings.contains(&format!("{tb}.Attribute.{}", f.name)))
+                }).collect();
                 // DataVersion — пара терминов backend 0x18197f508 (общий создатель поля FUN_180188940)
                 if !tb.starts_with("Enum.") {
                     f.push(fld("DataVersion", "ВерсияДанных"));
@@ -1039,6 +1095,12 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
                 return Ok(Some(meta_types(x, &format!("CommonAttribute.{n}"))));
             }
         }
+        // Об отсутствии поля можно судить лишь при наличии свойств,
+        // от которых зависит набор стандартных полей справочника.
+        if class == "Catalog" && tf.is_none() && ["Hierarchical", "CodeLength", "DescriptionLength"].iter().all(|k| o.props.contains_key(*k))
+            && root_fields(x, obj)?.iter().all(|f| !nocase(&f.name, name).is_eq() && !nocase(&f.second, name).is_eq()) {
+            return Ok(None);
+        }
         Err(match tf {
             Some(_) => format!("поле {name} таблицы {obj}: в составе есть, тип не выведен"),
             None => format!("поле {name} не найдено в {obj}, состав полей таблицы класса {class} не выведен"),
@@ -1102,7 +1164,10 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
             return Ok(Some(v.into_iter().map(Ty::Ref).collect()));
         }
         // остатки регистра остатков: измерения и `<ресурс>Остаток` (состав полей — справка платформы, «Остатки»)
-        if obj.starts_with("AccumulationRegister.") && (nocase(vt, "Остатки").is_eq() || nocase(vt, "Balance").is_eq()) && o.props.get("RegisterType").is_some_and(|t| t == "Balance") {
+        if obj.starts_with("AccumulationRegister.") && (nocase(vt, "Остатки").is_eq() || nocase(vt, "Balance").is_eq()) {
+            if o.props.get("RegisterType").is_some_and(|t| t == "Turnovers") {
+                return Err(format!("таблица остатков {obj}.{vt} регистра оборотов: {}", crate::query::resolve::ABSENT));
+            }
             if name.is_empty() {
                 return Ok(None);
             }
@@ -1112,7 +1177,7 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
             if o.kids.iter().any(|(k, n)| k == "Resource" && (nocase(&format!("{n}Остаток"), name).is_eq() || nocase(&format!("{n}Balance"), name).is_eq())) {
                 return Ok(Some(vec![Ty::Prim]));
             }
-            return Err(format!("поле {name} не найдено в {obj}.{vt}, состав полей остатков не выведен"));
+            return Ok(None);
         }
         // остатки регистра бухгалтерии: Счет, Субконто1…N, измерения, `<ресурс>Остаток[Дт|Кт]`,
         // `<ресурс>РазвернутыйОстаток{Дт|Кт}` (справка платформы, «Остатки»). shortcut: суффиксы у всех ресурсов, признаки
@@ -1253,10 +1318,10 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
         // shortcut: `vt+0x268` и `+0x3c0` измерения сопоставлены с MainFilterOnPeriod и MainFilter по смыслу — период и
         // измерение вне основного отбора дают отказ, а не «поля нет» (запрос с ним считался бы некомпилируемым, корень —
         // пустым); пересмотреть по чтению слотов, когда такое поле встретится
-        if obj.starts_with("InformationRegister.") && (nocase(vt, "Изменения").is_eq() || nocase(vt, "Changes").is_eq()) {
+        if (obj.starts_with("InformationRegister.") || obj.starts_with("Document.")) && (nocase(vt, "Изменения").is_eq() || nocase(vt, "Changes").is_eq()) {
             let mut nodes: Vec<&String> = x.objects.iter().filter(|(k, p)| k.starts_with("ExchangePlan.") && p.props.get("Content").is_some_and(|c| c.lines().any(|l| l == obj))).map(|(k, _)| k).collect();
             nodes.sort();
-            if nodes.is_empty() {
+            if nodes.is_empty() && !obj.starts_with("Document.") {
                 return Err(format!("таблица изменений {obj}.{vt}: регистра нет в составе планов обмена"));
             }
             if name.is_empty() {
@@ -1265,10 +1330,13 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
             let is = |e: &str, r: &str| nocase(e, name).is_eq() || nocase(r, name).is_eq();
             let p = |k: &str| o.props.get(k).map(String::as_str).unwrap_or_default();
             if is("Node", "Узел") {
-                return Ok(Some(nodes.into_iter().map(|n| Ty::Ref(n.clone())).collect()));
+                return Ok(Some(if nodes.is_empty() { vec![Ty::Unknown] } else { nodes.into_iter().map(|n| Ty::Ref(n.clone())).collect() }));
             }
             if is("MessageNo", "НомерСообщения") {
                 return Ok(Some(vec![Ty::Prim]));
+            }
+            if obj.starts_with("Document.") {
+                return Ok(is("Ref", "Ссылка").then(|| vec![Ty::Ref(obj.to_string())]));
             }
             match p("WriteMode") {
                 "RecorderSubordinate" if is("Recorder", "Регистратор") => return Ok(Some(vec![Ty::Unknown])),
@@ -1297,14 +1365,17 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
         let t = crate::query::roles::slice_fields(x, obj).ok_or_else(|| format!("срез {obj}.{vt}: состав полей не выведен"))?;
         let is = |e: &str, r: &str| nocase(e, name).is_eq() || nocase(r, name).is_eq();
         if t.unsure.iter().any(|(e, r)| is(e, r)) {
-            return Err(format!("поле {name} среза регистра в своем запросе: наличие не выведено"));
+            // Номер строки и активность доступны в запросе, но не в
+            // корне автоматического динамического списка по срезу.
+            return Ok(Some(vec![Ty::Prim]));
         }
         let Some((e, _, _)) = t.fields.iter().find(|(e, r, _)| is(e, r)) else { return Ok(None) };
         if e == "Period" {
             return Ok(Some(vec![Ty::Date]));
         }
         if e == "Recorder" {
-            return Ok(Some(vec![Ty::Unknown]));
+            let docs = recorders(x, obj);
+            return Ok(Some(if docs.is_empty() { vec![Ty::Unknown] } else { docs.into_iter().map(Ty::Ref).collect() }));
         }
         if let Some((k, n)) = o.kids.iter().find(|(k, n)| matches!(k.as_str(), "Dimension" | "Resource" | "Attribute") && n == e) {
             return Ok(Some(meta_types(x, &format!("{obj}.{k}.{n}"))));
@@ -1359,12 +1430,7 @@ impl crate::query::resolve::Meta for IndexMeta<'_> {
 /// суффиксом 1, 2… (`core::string_ito`); в корне добавленное без суффикса — как поле без псевдонима, с суффиксом — под
 /// этим именем (трасса БП). Порядок корня — словарь полей набора dcs по имени без учета регистра (FUN_1800aefe0, обход
 /// дерева, сравнение FUN_18003aed0).
-fn query_root_fields(x: &Index, main: Option<&str>, text: &str, declared: &[(String, String)]) -> R<Option<Vec<Field>>> {
-    query_root(x, main, text, declared, true)
-}
-
-/// `autofill` — AutoFillAvailableFields набора (`List::from_query`).
-fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, String)], autofill: bool) -> R<Option<Vec<Field>>> {
+fn query_root_with_origins(x: &Index, main: Option<&str>, text: &str, declared: &[(String, String)], autofill: bool, extra: &mut Vec<(String, String, String)>) -> R<Option<Vec<Field>>> {
     let b = crate::query::parse(text)?;
     // запрос с таблицей, которой нет в конфигурации, платформа не компилирует: ошибку компиляции (SelectException,
     // entext RegentException) mngbase FUN_180680580 перебрасывает как mngcore::UniversalListException (FUN_1804317e0),
@@ -1464,8 +1530,8 @@ fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, St
             _ => None,
         };
         if let Some(t) = tail {
-            let unaliased = path.is_some_and(|p| p.len() == 1 && alias_of("").is_some());
-            tails.push((t.clone(), path.filter(|p| p.len() == 2 && srcs.iter().any(|(s, _)| s.alias.as_deref().is_some_and(|x| nocase(x, &p[0]).is_eq()))).map(|p| p[0].clone()).or(unaliased.then(String::new))));
+            let unaliased = path.is_some_and(|p| p.len() == 1 && alias_of("").is_some() || p.len() == 2 && p[0].is_empty());
+            tails.push((t.clone(), path.filter(|p| p.len() >= 2 && srcs.iter().any(|(s, _)| s.alias.as_deref().is_some_and(|x| nocase(x, &p[0]).is_eq()))).map(|p| p[0].clone()).or(unaliased.then(String::new))));
         }
         // хранилище значения — обычное поле корня: ограничения по типу (dcs FUN_18030f4b0: типы d47d59f8…,
         // ДвоичныеДанные 87126200… без длины, строка без длины) снимают флаги +0x80, +0x81, +0x84, +0x85 записи, но не
@@ -1511,6 +1577,13 @@ fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, St
                 _ => return Err("`*` при нескольких источниках или `Т.Поле.*` в своем запросе: состав полей не выведен".into()),
             };
             let a = &one;
+            if p.is_empty() && s.fields.len() == 1 && alias_of(a).is_none() && !outs.is_empty() && outs.iter().all(|(n, _)| !n.is_empty()) {
+                for (n, _) in &outs {
+                    fields.push(Field { name: n.clone(), second: n.clone() });
+                    ru.push(n.clone());
+                }
+                continue;
+            }
             let (_, obj) = alias_of(a).ok_or_else(|| format!("`{a}.*` не из таблицы объекта"))?;
             // `Справочник.*` — поля таблицы и DataVersion, без Presentation (все 3 номера FieldsMap
             // ПодключаемоеОборудование.ФормаВыбораИзСписка БП). shortcut: по одной форме; документ — ниже, прочие ссылочные
@@ -1715,7 +1788,7 @@ fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, St
     // совместимость < 0x139bf: схему дерева полей строит mngbase FUN_1802b6b10 сам — набор ULDataSet с текстом своего
     // запроса как есть, без генератора ULQueryEditor (FUN_180297ec0 → FUN_180680580 → FUN_1806689c0): полей ролей нет
     let main = main.filter(|_| !old_schema(x));
-    if let Some(m) = main.filter(|m| m.matches('.').count() > 1 && !slice && !m.ends_with(".Balance") && !m.ends_with(".RecordsWithExtDimensions") && !m.ends_with(".TasksByExecutive")) {
+    if let Some(m) = main.filter(|m| m.matches('.').count() > 1 && !slice && !m.ends_with(".Balance") && !m.ends_with(".RecordsWithExtDimensions") && !m.ends_with(".Turnovers") && !m.ends_with(".TasksByExecutive")) {
         return Err(format!("виртуальная основная таблица {m}: состав корня не выведен"));
     }
     if let Some(main) = main.filter(|m| m.matches('.').count() == 1 || slice) {
@@ -1798,7 +1871,11 @@ fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, St
             let rru = std_ru(r).unwrap_or(r);
             let is = |n: &str| nocase(n, r).is_eq() || nocase(n, rru).is_eq();
             let listed = |o: &str| s.dcs_select.iter().any(|g| matches!(&g.expr, crate::query::Expr::Path(p) | crate::query::Expr::Star(p) if p.len() == 1 && nocase(&p[0], o).is_eq()));
-            let found = if others.is_empty() {
+            let bare_role = s.fields.iter().any(|f| matches!(&f.expr, crate::query::Expr::Path(p)
+                if p.len() == 2 && p[0].is_empty() && is(&p[1]) && f.alias.as_deref().is_some_and(is)));
+            let found = if bare_role && others.is_empty() {
+                true
+            } else if others.is_empty() {
                 // записи колонок редактора запроса (mngbase ULQueryEditor): элемент {ВЫБРАТЬ} первой части — запись без
                 // выражения расширения, флаг +0x28 = 0 (FUN_180668da0 → FUN_180669e30, vtbl+0x578(0, …)); при
                 // автозаполнении — колонка вне {ВЫБРАТЬ}, выражение которой еще не записано, флаг 1 (vtbl+0x448). Элемент
@@ -1868,11 +1945,18 @@ fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, St
                 continue;
             }
             if !taken.iter().any(|n| nocase(n, rru).is_eq()) {
-                fields.push(Field { name: r.to_string(), second: rru.to_string() });
+                // В группировке явно указанное в расширении {ГДЕ} поле
+                // получает имя выражения на языке запроса.
+                let by_expression = !s.group.is_empty() && s.dcs_where.iter().any(|f| matches!(&f.expr,crate::query::Expr::Path(p) if role(p)));
+                let name = if by_expression { rru } else { r };
+                fields.push(Field { name: name.to_string(), second: rru.to_string() });
                 taken.push(rru.to_string());
                 continue;
             }
             let n = (1..).map(|i| format!("{rru}{i}")).find(|c| !taken.iter().any(|n| nocase(n, c).is_eq())).unwrap_or_default();
+            // При конфликте с псевдонимом в выборке генератор добавляет
+            // номер к имени роли. Тип поля по-прежнему задаёт основная таблица.
+            extra.push((n.clone(), main.to_string(), r.to_string()));
             fields.push(Field { name: n.clone(), second: n.clone() });
             taken.push(n);
         }
@@ -2136,7 +2220,12 @@ fn nocase_ok(n: &str) -> bool {
 /// FieldsMap (как `List::id`: имя и второе имя поля корня, Owner — колонкой роли), — для признака `~` выгрузки
 /// (`xml::form`): путь, который не разрешается, платформа пишет недоступным. Запрос не компилируется — имен нет.
 pub(crate) fn path_names(x: &Index, st: &El) -> R<Vec<String>> {
-    let l = List::from_query(x, st)?;
+    let l = if st.peek_child("ManualQuery").and_then(El::peek_text).as_deref() == Some("false") {
+        let main = st.peek_child("MainTable").and_then(El::peek_text).unwrap_or_default();
+        List::new(x, &main, st)?
+    } else {
+        List::from_query(x, st)?
+    };
     let mut v: Vec<String> = l.fields.iter().flat_map(|f| [f.name.clone(), f.second.clone()]).collect();
     if l.roles.iter().any(|r| r == "Owner") && l.origins.iter().any(|(c, o, e)| *o == l.main && e == "Owner" && l.fields.iter().any(|f| f.name == *c)) {
         v.push("Owner".into());
@@ -2147,8 +2236,13 @@ pub(crate) fn path_names(x: &Index, st: &El) -> R<Vec<String>> {
 impl List {
     pub(super) fn new(x: &Index, main: &str, st: &El) -> R<List> {
         let mut fields = root_fields(x, main)?;
-        let kinds = with_calc(x, &mut fields, st, &|f| children(x, &root_kind(x, main, &f.name)?, false))?;
-        Ok(List { main: main.to_string(), fields, map: Vec::new(), custom: false, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds, grouped: false })
+        let mut kinds = with_calc(x, &mut fields, st, &|f| children(x, &root_kind(x, main, &f.name)?, false))?;
+        if main.starts_with("FilterCriterion.") || virtual_main(main).is_some_and(|(_,vt)| matches!(vt, "SliceLast" | "SliceFirst" | "TasksByExecutive" | "Balance")) {
+            // Параметры виртуальной таблицы идут после обычных полей корня.
+            fields.push(Field { name: "DataParameters".into(), second: "ПараметрыДанных".into() });
+            kinds.push(("DataParameters".into(), Ok(Kind::Params(Vec::new()))));
+        }
+        Ok(List { main: main.to_string(), fields, map: Vec::new(), custom: false, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds, grouped: false, distinct: false })
     }
 
     /// Список со своим запросом: настройки `<Settings xsi:type="DynamicList">` (текст, основная таблица, поля набора).
@@ -2185,11 +2279,12 @@ impl List {
             if !declared.is_empty() || text.contains('&') {
                 return Err("автозаполнение доступных полей своего запроса выключено, поля или параметры набора есть: корень не выведен".into());
             }
-            return Ok(List { main: main.unwrap_or_default(), fields: Vec::new(), map: Vec::new(), custom: true, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false });
+            return Ok(List { main: main.unwrap_or_default(), fields: Vec::new(), map: Vec::new(), custom: true, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false, distinct: false });
         }
         // некомпилируемый запрос: корень пуст целиком, без `DataParameters`
-        let Some(mut fields) = query_root(x, main.as_deref(), &text, &declared, !off)? else {
-            return Ok(List { main: main.unwrap_or_default(), fields: Vec::new(), map: Vec::new(), custom: true, no_root: true, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false });
+        let mut extra = Vec::new();
+        let Some(mut fields) = query_root_with_origins(x, main.as_deref(), &text, &declared, !off, &mut extra)? else {
+            return Ok(List { main: main.unwrap_or_default(), fields: Vec::new(), map: Vec::new(), custom: true, no_root: true, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false, distinct: false });
         };
         for n in unlisted.iter().flatten() {
             fields.retain(|f| !nocase(&f.name, n).is_eq() && !nocase(&f.second, n).is_eq());
@@ -2207,6 +2302,21 @@ impl List {
         // совместимость < 0x139bf: элемент дерева с байтом +0x71 и без +0x72 mngbase FUN_1802b76a0 пропускает, а
         // `DataParameters` dcs FUN_1800b1e00 дает именно таким (+0x71 = 1)
         let dp = if old_schema(x) { Ok(false) } else { crate::query::dcs::data_parameters(&IndexMeta(x), &text, &b, &params) };
+        // При явной выборке части колонок табличной части дерево детей
+        // содержит только выбранные поля и их псевдонимы.
+        if let Some(select) = b.queries.last().and_then(|q| q.parts.first()) {
+            for f in &select.fields {
+                if let (crate::query::Expr::Nested(_, cols), Some(alias)) = (&f.expr, &f.alias) {
+                    let names: Option<Vec<String>> = cols.iter().map(|col| col.alias.clone().or_else(|| match &col.expr {
+                        crate::query::Expr::Path(p) => p.last().cloned(),
+                        _ => None,
+                    })).collect();
+                    if let Some(names) = names {
+                        kinds.push((alias.clone(), Ok(Kind::Params(names))));
+                    }
+                }
+            }
+        }
         if dp == Ok(true) {
             fields.push(Field { name: "DataParameters".into(), second: "ПараметрыДанных".into() });
         }
@@ -2219,7 +2329,9 @@ impl List {
         });
         let roles = main.as_deref().filter(|_| !old_schema(x)).and_then(|m| crate::query::roles::main_roles(x, m).ok()).unwrap_or_default().into_iter().filter(|r| r != "Owner" || owner_where).collect();
         kinds.push(("DataParameters".into(), crate::query::dcs::parameter_fields(&IndexMeta(x), &text, &b, &params).map(Kind::Params)));
-        Ok(List { main: main.clone().unwrap_or_default(), fields, map: Vec::new(), custom: true, no_root: false, dp: dp.err(), ca: Vec::new(), expanded: false, origins: query_origins(x, &text)?, roles, types: query_types(x, &text, &untyped), kinds, grouped: grouped(&text) })
+        let mut origins = query_origins(x, &text)?;
+        origins.extend(extra);
+        Ok(List { main: main.clone().unwrap_or_default(), fields, map: Vec::new(), custom: true, no_root: false, dp: dp.err(), ca: Vec::new(), expanded: false, origins, roles, types: query_types(x, &text, &untyped), kinds, grouped: grouped(&text), distinct: b.queries.last().is_some_and(|q| q.parts.iter().any(|s| s.distinct)) })
     }
 
     /// Поле корня уже в FieldsMap: по имени или (поле роли — `List::id`) по второму имени записи, чье имя не поле корня.
@@ -2335,10 +2447,20 @@ impl List {
         // берет: его тип — роль основной таблицы
         let by = |k: &str| self.origins.iter().find(|(n, _, _)| nocase(n, k).is_eq());
         let role = self.roles.iter().any(|r| *r == f.name);
+        if f.name == f.second && by(&f.name).is_none() {
+            // Псевдоним выражения может совпасть с русским названием поля роли.
+            // Для перехода по ссылке важен тип выражения, а не основной таблицы.
+            if let Some((_, Some(t))) = self.types.iter().find(|(n, _)| nocase(n, &f.name).is_eq()) {
+                if t.iter().any(|v| matches!(v, crate::query::resolve::Ty::Ref(_))) {
+                    return xml_types(t).map(Kind::Types);
+                }
+            }
+        }
         match by(&f.name).or_else(|| if role { None } else { by(&f.second) }) {
             Some((_, obj, t)) if obj.is_empty() => Ok(Kind::Types(vec![t.clone()])),
             Some((_, obj, n)) => root_kind(x, obj, n),
             // поле роли, дописанное генератором (`query_root_fields`): русское имя стандартного поля роли
+            None if f.name == "Owner" && self.main.starts_with("Catalog.") && f.second == "Владелец" => root_kind(x, &self.main, "Owner"),
             None if let Some(r) = self.roles.iter().find(|r| **r == f.name || STD.iter().any(|(e, ru)| e == r && nocase(ru, &f.name).is_eq())) => root_kind(x, &self.main, r),
             None => match self.types.iter().find(|(n, _)| nocase(n, &f.name).is_eq() || nocase(n, &f.second).is_eq()) {
                 Some((_, Some(t))) => xml_types(t).map(Kind::Types).map_err(|m| format!("поле {} своего запроса: {m}", f.name)),
@@ -2374,10 +2496,12 @@ impl List {
             None => {
                 let max = self.map.iter().map(|(i, _)| *i).max().unwrap_or(0);
                 let mut n = max + 1 + self.fields.iter().filter(|f| !self.covered(f)).count() as i64;
+                // РАЗЛИЧНЫЕ и группировка исключают табличные части на всех
+                // уровнях раскрытия. Счётчик должен совпадать с nested().
                 let mut at = None;
                 for f in &self.fields {
                     let kind = self.field_kind(x, f).map_err(|m| format!("раскрытие {}: {m}", f.name))?;
-                    for k in children(x, &kind, false).map_err(|m| format!("раскрытие {}: {m}", f.name))? {
+                    for k in self.list_children(x, &kind, self.grouped).map_err(|m| format!("раскрытие {}: {m}", f.name))? {
                         if self.in_map(&format!("{}.{}", f.name, k.name), &format!("{}.{}", f.second, k.second))?.is_none() {
                             n += 1;
                         }
@@ -2389,9 +2513,9 @@ impl List {
                 let (fa, kind) = at.ok_or_else(|| format!("поле {a} не найдено среди полей {}", self.main))?;
                 let in_ts = matches!(kind, Kind::Ts(_));
                 let mut found = None;
-                for k in children(x, &kind, false)? {
+                for k in self.list_children(x, &kind, self.grouped)? {
                     let kk = kid_kind(x, &kind, &k.name).map_err(|m| format!("раскрытие {a}.{}: {m}", k.name))?;
-                    let kids = children(x, &kk, in_ts).map_err(|m| format!("раскрытие {a}.{}: {m}", k.name))?;
+                    let kids = self.list_children(x, &kk, in_ts || self.grouped).map_err(|m| format!("раскрытие {a}.{}: {m}", k.name))?;
                     for g in kids {
                         let (pn, pr) = (format!("{a}.{}.{}", k.name, g.name), format!("{}.{}.{}", fa.second, k.second, g.second));
                         if k.name == b && g.name == c {
@@ -2421,6 +2545,12 @@ impl List {
         Ok((ida, idab, idabc))
     }
 
+    /// У РАЗЛИЧНЫЕ раскрытие ссылки не добавляет табличные части и
+    /// неограниченные строки к полям, по которым сравниваются строки.
+    fn list_children(&self, x: &Index, kind: &Kind, in_ts: bool) -> R<Vec<Field>> {
+        children_filtered(x, kind, in_ts || self.distinct, self.distinct)
+    }
+
     /// Номер `a.b` и запись FieldsMap для него (`None` — уже есть): имя — полный путь, второе — вторые имена частей.
     fn nested(&self, x: &Index, a: &str, b: &str) -> Result<(i64, Option<Field>), String> {
         if x.compat.is_none() {
@@ -2434,10 +2564,10 @@ impl List {
         let max = self.map.iter().map(|(i, _)| *i).max().unwrap_or(0);
         // shortcut: у сгруппированного запроса `DataParameters` счетчик раскрытия не занимает — по двум формам ERP
         // (ЦеныНоменклатуры2_5, МониторингЗаказаНормативныйГрафик), в dcs не прослежено; при отличиях — FUN_1800b1e00
-        let mut c = max + 1 + self.fields.iter().filter(|f| !self.covered(f) && !(self.grouped && f.name == "DataParameters")).count() as i64;
+        let mut c = max + 1 + self.fields.iter().filter(|f| !self.covered(f) && !(self.grouped && !x.xml220 && f.name == "DataParameters")).count() as i64;
         for f in &self.fields {
             let kind = self.field_kind(x, f).map_err(|m| format!("раскрытие {}: {m}", f.name))?;
-            let kids = children(x, &kind, self.grouped).map_err(|m| format!("раскрытие {}: {m}", f.name))?;
+            let kids = self.list_children(x, &kind, self.grouped).map_err(|m| format!("раскрытие {}: {m}", f.name))?;
             let path = |k: &Field| (format!("{}.{}", f.name, k.name), format!("{}.{}", f.second, k.second));
             if f.name != a {
                 for k in &kids {
@@ -2671,12 +2801,46 @@ impl F<'_> {
         if list.ca.iter().any(|(m, _)| m == a) || is_default_picture(a) || list.no_root {
             return Err(format!("поле {a}.{b} списка {attr}: поле {a} только в условном оформлении, картинка или нет корня — не выведено"));
         }
-        let (ida, idab) = list.nested_id(self.x, a, b)?;
+        let nested_name = format!("{a}.{b}");
+        let (ida, idab) = if list.ca.iter().any(|(m, _)| *m == nested_name) {
+            // Условное оформление получает номера, но не пополняет FieldsMap.
+            let mut snapshot = list.clone();
+            snapshot.nested_id(self.x, a, b)?
+        } else {
+            list.nested_id(self.x, a, b)?
+        };
         Ok([l(vec![an(ida)]), l(vec![an(idab)])])
     }
 
     /// Номер поля `~attr.n` динамического списка (см. `List::unavailable_id`); `None` — `attr` не список.
     /// Недоступное поле `n` (запасное `fb`) списка `attr`; `None` — `attr` не динамический список.
+    pub(super) fn unavailable_path(&self, attr: &str, parts: &[&str]) -> R<Vec<Node>> {
+        let mut lists = self.lists.borrow_mut();
+        let list = lists.get_mut(attr).ok_or("нет списка")?;
+        let mut out = Vec::new();
+        let mut added = false;
+        for end in 1..=parts.len() {
+            let name = parts[..end].join(".");
+            let known = list.known(&name)?;
+            let id = match known {
+                Some(id) => id,
+                None if added => {
+                    // За один проход платформа добавляет весь отсутствующий
+                    // суффикс, не перестраивая дерево между частями пути.
+                    let id = list.map.iter().map(|(id, _)| *id).max().unwrap_or(0) + 1;
+                    list.map.push((id, Field { name, second: String::new() }));
+                    id
+                }
+                None => {
+                    added = !list.fields.iter().any(|f| f.name == name || f.second == name);
+                    list.unavailable_id(&name, None)?
+                }
+            };
+            out.push(l(vec![an(id)]));
+        }
+        Ok(out)
+    }
+
     pub(super) fn list_field_unavailable(&self, attr: &str, n: &str, fb: Option<&str>) -> Option<Result<Node, String>> {
         let mut lists = self.lists.borrow_mut();
         let list = lists.get_mut(attr)?;
@@ -2767,10 +2931,10 @@ impl F<'_> {
         // виртуальная таблица — суффикс имени и категория (обратно выгрузке, xml::form)
         let (gid, category) = match &main {
             Some(m) => {
-                let (t, cat) = match m.rsplit_once('.').filter(|(t, _)| t.contains('.')) {
+                let (t, cat) = match virtual_main(m) {
                     Some((t, v)) => match (t.split('.').next().unwrap_or_default(), v) {
                         ("AccountingRegister", "RecordsWithExtDimensions") | ("AccumulationRegister", "Balance") => (t, "3"),
-                        ("AccountingRegister", "Balance") => (t, "4"),
+                        ("AccountingRegister", "Balance") | ("AccumulationRegister", "Turnovers") => (t, "4"),
                         ("Task", "TasksByExecutive") | ("InformationRegister", "SliceFirst") => (t, "2"),
                         // basic.dll FUN_1801db9f0: виртуальные таблицы регистра сведений 1 SliceFirst, 2 SliceLast (+1)
                         ("InformationRegister", "SliceLast") => (t, "3"),
@@ -2778,7 +2942,7 @@ impl F<'_> {
                     },
                     None => (m.as_str(), "1"),
                 };
-                (self.x.id(t).ok_or_else(|| err(st, &format!("нет основной таблицы {t}")))?, cat)
+                (self.x.id(t).or_else(|| t.strip_prefix("1:").filter(|g| crate::brace::is_guid(g))).ok_or_else(|| err(st, &format!("нет основной таблицы {t}")))?, cat)
             }
             None => (super::ZERO, "0"),
         };
@@ -2915,6 +3079,30 @@ fn server_state(xml: &str) -> R<String> {
 mod tests {
     use super::*;
 
+    fn query_root_fields(x: &Index, main: Option<&str>, text: &str, declared: &[(String, String)]) -> R<Option<Vec<Field>>> {
+        query_root(x, main, text, declared, true)
+    }
+
+    /// `autofill` — AutoFillAvailableFields набора (`List::from_query`).
+    fn query_root(x: &Index, main: Option<&str>, text: &str, declared: &[(String, String)], autofill: bool) -> R<Option<Vec<Field>>> {
+        query_root_with_origins(x, main, text, declared, autofill, &mut Vec::new())
+    }
+
+    #[test]
+    fn external_table_fields_follow_data_kind() {
+        let main = "ExternalDataSource.Source.Table.Rows";
+        assert_eq!(virtual_main(main), None);
+        assert_eq!(virtual_main("InformationRegister.Prices.SliceLast"), Some(("InformationRegister.Prices", "SliceLast")));
+        let mut x = Index::default();
+        let o = x.objects.entry(main.to_string()).or_default();
+        o.kids = vec![("Field".into(), "Z".into()), ("Field".into(), "Key".into())];
+        o.props.insert("TableDataType".into(), "ObjectData".into());
+        let fields = |x: &Index| root_fields(x, main).unwrap().into_iter().map(|f| f.name).collect::<Vec<_>>();
+        assert_eq!(fields(&x), ["Key", "Ref", "Z"]);
+        x.objects.get_mut(main).unwrap().props.insert("TableDataType".into(), "NonobjectData".into());
+        assert_eq!(fields(&x), ["Key", "Z"]);
+    }
+
     /// Длины кусков состояния сервера (обратное `server_state`).
     fn state_chunks(st: &str) -> Vec<usize> {
         let b = crate::xml::base64(st).unwrap();
@@ -2972,9 +3160,11 @@ mod tests {
         // объявленное поле набора дает путь объявления
         let f = query_root_fields(&x, Some("Document.Счет"), q, &[("ДатаДок".into(), "Дата".into())]).unwrap().unwrap();
         assert!(f.iter().any(|f| f.name == "ДатаДок"));
-        // занятое имя роли — с суффиксом
+        // Занятое имя роли — с суффиксом, но с типом поля исходной таблицы.
         let q = "ВЫБРАТЬ Д.Ссылка КАК Ссылка, 0 КАК ПометкаУдаления ИЗ Документ.Счет КАК Д";
-        let f = query_root_fields(&x, Some("Document.Счет"), q, &[]).unwrap().unwrap();
+        let mut origins = Vec::new();
+        let f = query_root_with_origins(&x, Some("Document.Счет"), q, &[], true, &mut origins).unwrap().unwrap();
+        assert_eq!(origins, [("ПометкаУдаления1".into(), "Document.Счет".into(), "DeletionMark".into())]);
         assert!(f.iter().any(|f| f.name == "ПометкаУдаления1"));
         // колонка-повтор константы при выбранном поле основной таблицы имя роли не занимает; без поля таблицы — занимает
         let q = "ВЫБРАТЬ Д.Ссылка КАК Ссылка, 0 КАК Сумма, 0 КАК ПометкаУдаления ИЗ Документ.Счет КАК Д";
@@ -3095,6 +3285,9 @@ mod tests {
         assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["С"]);
         assert!(query_root_fields(&x, None, "ВЫБРАТЬ Д.Ссылка КАК С {ВЫБРАТЬ С.* КАК Х} ИЗ Документ.Счет КАК Д", &[]).is_err());
         // отказы: поле роли без псевдонима таблицы, два поля с одним именем, ПОМЕСТИТЬ в последнем запросе
+        let q = "ВЫБРАТЬ .Ссылка КАК Ссылка ИЗ Документ.Счет КАК Д";
+        let f = query_root_fields(&x, Some("Document.Счет"), q, &[]).unwrap().unwrap();
+        assert_eq!(f.iter().filter(|f| f.name.starts_with("Ссылка")).count(), 1);
         for q in [
             "ВЫБРАТЬ Ссылка КАК Ссылка ИЗ Документ.Счет КАК Д",
             "ВЫБРАТЬ Д.Ссылка, Д.Сумма КАК Ссылка ИЗ Документ.Счет КАК Д",
@@ -3114,10 +3307,43 @@ mod tests {
     }
 
     #[test]
+    fn distinct_keeps_same_name_from_other_reference_type() {
+        let mut x = Index::default();
+        for key in ["Document.First", "Document.Second"] {
+            let mut obj = super::super::super::index::Obj::default();
+            obj.kids.push(("Attribute".into(), "Notes".into()));
+            x.objects.insert(key.into(), obj);
+        }
+        x.unlimited_strings.insert("Document.First.Attribute.Notes".into());
+        let names = |types: &[&str], distinct| {
+            let kind = Kind::Types(types.iter().map(|t| format!("cfg:DocumentRef.{t}")).collect());
+            children_filtered(&x, &kind, true, distinct).unwrap().into_iter().filter(|f| f.name == "Notes").count()
+        };
+        assert_eq!(names(&["First"], true), 0);
+        assert_eq!(names(&["First"], false), 1);
+        assert_eq!(names(&["First", "Second"], true), 1);
+        assert_eq!(names(&["Second", "First"], true), 1);
+    }
+
+    #[test]
+    fn virtual_and_unresolved_tables() {
+        let mut x = Index::default();
+        let mut o = super::super::super::index::Obj::default();
+        o.props.insert("RegisterType".into(), "Balance".into());
+        o.kids = vec![("Dimension".into(), "Склад".into()), ("Resource".into(), "Количество".into()), ("Attribute".into(), "Комментарий".into())];
+        x.objects.insert("AccumulationRegister.Товары".into(), o);
+        let fields = root_fields(&x, "AccumulationRegister.Товары.Balance").unwrap();
+        let names: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.second.as_str())).collect();
+        assert_eq!(names, [("КоличествоBalance", "КоличествоОстаток"), ("Склад", "Склад")]);
+        assert!(root_fields(&x, "1:00000000-1111-2222-3333-444444444444").unwrap().is_empty());
+        assert!(root_fields(&x, "1:invalid").is_err());
+    }
+
+    #[test]
     fn rebuild_numbering() {
         // СведенияОДоходахНДФЛ: Period 3, затем ДатаПолученияДохода 10 — как в записи загрузки
         let f = |n: &str| Field { name: n.into(), second: String::new() };
-        let mut l = List { main: "x".into(), fields: ["Active", "LineNumber", "Period", "PointInTime", "Recorder", "Включать", "Головная", "ДатаПолученияДохода"].map(f).to_vec(), map: Vec::new(), custom: false, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false };
+        let mut l = List { main: "x".into(), fields: ["Active", "LineNumber", "Period", "PointInTime", "Recorder", "Включать", "Головная", "ДатаПолученияДохода"].map(f).to_vec(), map: Vec::new(), custom: false, no_root: false, dp: None, ca: Vec::new(), expanded: false, origins: Vec::new(), roles: Vec::new(), types: Vec::new(), kinds: Vec::new(), grouped: false, distinct: false };
         assert_eq!(l.id("Period"), Ok(3));
         assert_eq!(l.id("ДатаПолученияДохода"), Ok(10));
         assert_eq!(l.id("Period"), Ok(3));

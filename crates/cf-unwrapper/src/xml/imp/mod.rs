@@ -9,6 +9,7 @@ pub mod check;
 pub(crate) mod config;
 mod dcs;
 pub mod desc;
+mod eds;
 pub(crate) mod extension;
 pub mod dom;
 pub(crate) mod ext;
@@ -340,7 +341,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// `full` — полное имя вложенной подсистемы (`Subsystem.А.Subsystem.Б`); у объектов верхнего уровня `None`.
+    /// `full` — полное имя вложенной подсистемы или таблицы источника данных; у объектов верхнего уровня `None`.
     fn object(&mut self, class: &str, name: &str, base: &str, full: Option<&str>) {
         let rel = format!("{base}/{name}.xml");
         let doc = match self.parse(&rel) {
@@ -360,16 +361,22 @@ impl Ctx<'_> {
                 }
             }
         }
-        for (dir, kind) in [("Forms", "Form"), ("Templates", "Template"), ("Subsystems", "Subsystem")] {
+        for (dir, kind) in [("Forms", "Form"), ("Templates", "Template"), ("Subsystems", "Subsystem"), ("Tables", "Table")] {
+            if kind == "Table" && class != "ExternalDataSource" {
+                continue;
+            }
             let names: Vec<String> = match obj.child("ChildObjects") {
                 Some(co) => co.all(kind).filter_map(|e| e.text().ok()).collect(),
                 None => Vec::new(),
             };
             for n in names {
                 let sub = format!("{own}/{dir}");
-                if kind == "Subsystem" {
+                if !super::safe_name(&n) {
+                    return self.take(&rel, Err(format!("{kind}: недопустимое имя {n:?}")));
+                }
+                if matches!(kind, "Subsystem" | "Table") {
                     let me = full.map_or_else(|| format!("{class}.{name}"), str::to_string);
-                    self.object("Subsystem", &n, &sub, Some(&format!("{me}.Subsystem.{n}")));
+                    self.object(kind, &n, &sub, Some(&format!("{me}.{kind}.{n}")));
                 } else {
                     self.nested(kind, &n, &sub, class);
                 }
@@ -426,7 +433,16 @@ impl Ctx<'_> {
                 (r, "bin") if r.ends_with("Module") => one(self.read(&rel).and_then(|b| payload::container(&b).map(|_| Rec::Raw(b))), "модуль без исходного текста"),
                 // обычная форма: файл — сам контейнер записи (form, module)
                 ("Form", "bin") => one(self.read(&rel).and_then(|b| payload::container(&b).map(|_| Rec::Raw(b))), "обычная форма"),
-                ("Package" | "ParentConfigurations" | "MobileClientSignature", "bin") => one(self.read(&rel).map(Rec::Raw), "двоичный файл как есть"),
+                ("Package" | "MobileClientSignature", "bin") => one(self.read(&rel).map(Rec::Raw), "двоичный файл как есть"),
+                ("ParentConfigurations", "bin") => self.read(&rel).and_then(|info| {
+                    let items = super::suppliers::suppliers(&self.idx()?.root.0, &info)?;
+                    for item in items {
+                        let path = format!("{ext}/{}", item.file);
+                        let rec = self.read(&path).and_then(|data| super::suppliers::pack(&data));
+                        self.take(&path, rec.map(|b| vec![(item.record, "конфигурация поставщика".into(), Rec::Raw(b))]));
+                    }
+                    one(Ok(Rec::Raw(info)), "двоичный файл как есть")
+                }),
                 ("Template", "bin") => one(self.read(&rel).and_then(|b| payload::binary(&b)), "макет: двоичные данные"),
                 ("Template", "txt") => one(self.read(&rel).and_then(|b| payload::text(&b)), "макет: текст"),
                 ("Schedule", "xml") => one(self.xml(&rel, ext::schedule), "расписание"),
@@ -570,7 +586,14 @@ impl Ctx<'_> {
                     if doc.name == "AppearanceTemplate" {
                         doc.touch_all();
                         const ROOT: &str = "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<AppearanceTemplate xmlns=\"http://v8.1c.ru/8.1/data-composition-system/appearance-template\" xmlns:dcscor=\"http://v8.1c.ru/8.1/data-composition-system/core\" xmlns:pal=\"http://v8.1c.ru/8.1/data/ui/colors/palette\" xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\" xmlns:sys=\"http://v8.1c.ru/8.1/data/ui/fonts/system\" xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\" xmlns:web=\"http://v8.1c.ru/8.1/data/ui/colors/web\" xmlns:win=\"http://v8.1c.ru/8.1/data/ui/colors/windows\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">";
-                        let r = self.read(&rel).and_then(|b| if b.starts_with(ROOT.as_bytes()) { Ok(Rec::Raw(b)) } else { Err("макет оформления: корень не как у выгрузки".into()) });
+                        let r = self.read(&rel).and_then(|b| {
+                            let root = if self.idx()?.xml220 {
+                                ROOT.replace(r#" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette""#, "")
+                            } else {
+                                ROOT.to_string()
+                            };
+                            if b.starts_with(root.as_bytes()) { Ok(Rec::Raw(b)) } else { Err("макет оформления: корень не как у выгрузки".into()) }
+                        });
                         self.take(&rel, one(r, "макет: оформление компоновки"));
                         continue;
                     }
@@ -620,10 +643,7 @@ impl Ctx<'_> {
                         Err(e) => Err(e),
                     }
                 }
-                // логотип (роль 1 контейнера конфигурации): загрузка платформы у mobileapp пишет `<ObjectId>.1` как картинку,
-                // у каркаса (без MobilePlatformApplication) не сохраняет — от чего зависит, в коде не найдено: отказ всегда
-                ("Logo", "xml") => Err("логотип конфигурации: когда загрузка платформы его сохраняет, не выведено из кода".into()),
-                ("Picture" | "Splash" | "MainSectionPicture", "xml") => {
+                ("Picture" | "Splash" | "MainSectionPicture" | "Logo", "xml") => {
                     let dir = self.dir.join(ext);
                     let read = |p: &str| std::fs::read(dir.join(p)).map_err(|e| format!("{p}: {e}"));
                     match self.xml(&rel, |d| payload::picture(d, role, &read)) {

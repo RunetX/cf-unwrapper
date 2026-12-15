@@ -208,6 +208,16 @@ pub fn is_v59(root: &Node) -> bool {
 
 /// Ошибка — значение, которое прежняя версия не выражает (выгрузка формы отказывает, а не пишет неверное).
 pub fn downgrade(root: &mut Node) -> Result<HashMap<String, u32>, String> {
+    project(root, false)
+}
+
+/// Запись конфигуратора 8.3.27. Служебные поля, которые читаются при выгрузке
+/// из 8.5, в самой записи версии 50 отсутствуют.
+pub fn write_v50(root: &mut Node) -> Result<(), String> {
+    project(root, true).map(|_| ())
+}
+
+fn project(root: &mut Node, storage: bool) -> Result<HashMap<String, u32>, String> {
     let mut tails = Vec::new();
     let mut flags = HashMap::new();
     // Узлы `{22,{-k,ID},…}` (k ≥ 2) в конце корня — свои панели редактора форм 8.5 (форма, правленная Конфигуратором,
@@ -215,7 +225,7 @@ pub fn downgrade(root: &mut Node) -> Result<HashMap<String, u32>, String> {
     if let Some(form) = root.list_mut().and_then(|v| v.get_mut(1)).and_then(Node::list_mut) {
         form.retain(|n| !n.get(1).is_some_and(|i| i.list().len() == 2 && i.get(1).and_then(Node::atom) == Some(ID) && i.get(0).and_then(Node::atom).and_then(|k| k.parse::<i64>().ok()).is_some_and(|k| k <= -2)));
     }
-    walk(root, "rec", "", "", &mut tails, &mut flags)?;
+    walk(root, "rec", "", "", &mut tails, &mut flags, storage)?;
     if std::env::var_os("CFKIT_V59_TAILS").is_some() {
         return Err(format!("TAILS{}", tails.join("\u{2}")));
     }
@@ -312,7 +322,7 @@ pub fn styles(n: &mut Node) -> Result<(), String> {
 }
 
 /// `elem` — id элемента, в котором узел (ключ флагов вложенных узлов).
-fn walk(n: &mut Node, etype: &str, parent: &str, elem: &str, tails: &mut Vec<String>, flags: &mut HashMap<String, u32>) -> Result<(), String> {
+fn walk(n: &mut Node, etype: &str, parent: &str, elem: &str, tails: &mut Vec<String>, flags: &mut HashMap<String, u32>, storage: bool) -> Result<(), String> {
     let own = head(n);
     let shape = match n.get(1) {
         Some(Node::Atom(_)) => b'A',
@@ -331,14 +341,20 @@ fn walk(n: &mut Node, etype: &str, parent: &str, elem: &str, tails: &mut Vec<Str
         if is_element(c) {
             // Embedded chart tables have an element id but no preceding class GUID.
             let t = prev.as_deref().filter(|p| p.len() == 36).map_or_else(|| if head(c)=="73" {"143c00f7"} else {"-"}, |p| &p[..8]).to_string();
-            walk(c, &t, "", "", tails, flags)?;
+            walk(c, &t, "", "", tails, flags, storage)?;
         } else if matches!(c, Node::List(_)) {
-            walk(c, etype, &own, if owner.is_empty() { elem } else { &owner }, tails, flags)?;
+            walk(c, etype, &own, if owner.is_empty() { elem } else { &owner }, tails, flags, storage)?;
         }
         prev = c.atom().map(str::to_string);
     }
     let (new, cut, rule) = if let Some((new, cut)) = style(v)? {
         (new, cut, false)
+    } else if storage && etype == "77ffcc29" && parent == "48" && shape == b'A' && own == "12" && v.len() == 26 {
+        // PictureField: цвет картинки в старой версии совпадает с цветом текста.
+        ("10", 2, false)
+    } else if storage && etype == "77ffcc29" && parent == "48" && shape == b'A' && own == "4" && v.len() == 14 {
+        // HTMLDocumentField до введения Border.
+        ("3", 1, false)
     } else if is_counted(v) {
         return Ok(());
     } else if let Some(r) = RULES.iter().find(|r| r.0 == etype && r.1 == parent && r.2 == own && r.3 == shape && (r.6 == 0 || r.6 == v.len())) {
@@ -422,9 +438,11 @@ fn walk(n: &mut Node, etype: &str, parent: &str, elem: &str, tails: &mut Vec<Str
         }
     }
     v.truncate(v.len() - cut);
-    if let Some(picture)=input_picture {v.push(picture);}
-    if let Some(extra)=radio_extra {v.extend(extra);}
-    v.extend(picture_color);
+    if !storage {
+        if let Some(picture)=input_picture {v.push(picture);}
+        if let Some(extra)=radio_extra {v.extend(extra);}
+        v.extend(picture_color);
+    }
     v[0] = Node::Atom(new.to_string());
     Ok(())
 }
@@ -441,6 +459,21 @@ mod tests {
         let mut n = brace::parse(ROOT).unwrap();
         downgrade(&mut n).unwrap();
         assert_eq!(brace::write(&n).unwrap().replace("\r\n", ""), "{4,{50,1,{3,3,{-3}},{7,3,0,1,100},{4,0,{0},\"\",-1,-1,1,0,\"\"}}}");
+    }
+
+    #[test]
+    fn v50_storage_omits_reader_extensions() {
+        // Вспомогательные поля версии 59 нужны только при построении XML.
+        let project_input = |storage| {
+            let mut n = brace::parse(r#"{38,{3,0},2,3,{1,0},{4,0,{0},"",-1,-1,1,0,""},{1,0},1,0}"#).unwrap();
+            walk(&mut n, "77ffcc29", "48", "1", &mut Vec::new(), &mut HashMap::new(), storage).unwrap();
+            n
+        };
+        let stored = project_input(true);
+        assert_eq!(stored, brace::parse("{36,{3,0},2,3}").unwrap());
+        let reader = project_input(false);
+        assert_eq!(reader.list()[..4], *stored.list());
+        assert_eq!(reader.list().len(), 5);
     }
 
     #[test]

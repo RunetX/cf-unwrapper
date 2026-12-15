@@ -35,10 +35,6 @@ fn bytes(n: Node) -> Result<Vec<u8>, String> {
 
 /// Двоичный макет и внешняя компонента: `{1,{#base64:…}}`.
 pub fn binary(data: &[u8]) -> Result<Rec, String> {
-    if data.is_empty() {
-        // как платформа хранит пустые данные, не проверено
-        return Err("пустой файл".into());
-    }
     Ok(Rec::Raw(bytes(l(vec![a("1"), l(vec![base64_atom(data)])]))?))
 }
 
@@ -69,8 +65,8 @@ pub fn check_ext_root_ns(doc: &El, name: &str, key: &str, ns: &str) -> Result<()
         return Err(format!("корень <{}> вместо <{name}>", doc.name));
     }
     let want: Vec<(&str, &str)> = EXT_NS.iter().map(|&(k, v)| if k == "xmlns:xr" { (key, ns) } else { (k, v) }).collect();
-    if doc.attrs.len() != want.len() || want.iter().any(|(k, v)| doc.attr(k) != Some(v)) {
-        return Err(format!("пространства имен или версия <{name}> не как у выгрузки 2.21"));
+    if !doc.schema(want.iter().copied()) {
+        return Err(format!("пространства имен или версия <{name}> не как у выгрузки 2.20/2.21"));
     }
     Ok(())
 }
@@ -138,6 +134,12 @@ pub fn container(data: &[u8]) -> Result<Rec, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_binary_template() {
+        let Rec::Raw(data) = binary(&[]).unwrap() else { panic!() };
+        assert_eq!(data, b"\xef\xbb\xbf{1,\r\n{#base64:}\r\n}");
+    }
 
     #[test]
     fn base64_lines() {
