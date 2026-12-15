@@ -3,7 +3,10 @@
 //! Adapted from Infactum/onec_dtools database_reader.py, revision
 //! 99c0b394f51fbd4225735ab37068c2dae00fdc00 (Copyright (c) 2015 infactum, MIT).
 //! See licenses/onec_dtools-MIT.txt. Bounds, cycle checks and brace parsing are new.
-//! No write access, recovery, encryption or configuration overlay semantics here.
+//! Storage primitives. Configuration views and guarded writes are separate modules.
+
+pub mod configuration;
+mod journal;
 
 use crate::brace::{Doc, Node};
 use std::collections::{HashMap, HashSet};
@@ -252,9 +255,14 @@ impl Database {
             use std::os::windows::fs::OpenOptionsExt;
             options.share_mode(1); // FILE_SHARE_READ: refuse concurrent write handles.
         }
-        let mut file = options
+        let file = options
             .open(path)
             .map_err(|e| format!("1CD: cannot open read-only: {e}"))?;
+        Self::from_handle(file)
+    }
+
+    fn from_handle(mut file: File) -> Result<Self> {
+        file.rewind().map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|e| e.to_string())?.len();
         let mut bytes = [0; 24];
         file.read_exact(&mut bytes)

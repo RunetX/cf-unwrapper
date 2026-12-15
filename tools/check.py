@@ -21,7 +21,11 @@ if __name__ == "__main__":
     os.chdir(ROOT)
     audit()
     check_git_assets()
-    run("rustfmt", "--edition", "2021", "--check", "--config", "skip_children=true", "crates/cf-unwrapper/src/lib.rs", "crates/cf-unwrapper/src/onecd.rs", "crates/cf-unwrapper-cli/src/main.rs", "crates/cf-unwrapper/tests/roundtrip.rs", "crates/cf-unwrapper-cli/tests/cli.rs")
+    run("rustfmt", "--edition", "2021", "--check", "--config", "skip_children=true",
+        "crates/cf-unwrapper/src/lib.rs", "crates/cf-unwrapper/src/onecd.rs",
+        "crates/cf-unwrapper/src/onecd/configuration.rs", "crates/cf-unwrapper/src/onecd/journal.rs",
+        "crates/cf-unwrapper-cli/src/main.rs", "crates/cf-unwrapper/tests/roundtrip.rs",
+        "crates/cf-unwrapper-cli/tests/cli.rs")
     run("cargo", "test", "--workspace", "--locked")
     run("cargo", "package", "--manifest-path", "crates/cf-unwrapper/Cargo.toml", "--allow-dirty", "--locked")
     print("check: PASS")

@@ -44,6 +44,8 @@ def audit():
     assert lib["dependencies"] == {
         "flate2": "1.1",
         "libz-sys": {"version": "1.1", "default-features": False, "features": ["static", "libc"]},
+        "serde_json": "1",
+        "sha2": "0.10",
     }
     assert set(cli["dependencies"]) == {"cf-unwrapper"}
     assert cli["dependencies"]["cf-unwrapper"]["path"] == "../cf-unwrapper"

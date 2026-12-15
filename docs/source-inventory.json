@@ -806,8 +806,18 @@
     },
     {
       "path": "crates/cf-unwrapper/src/onecd.rs",
-      "sha256": "b95a646c4e5cd2ec4540bd204f6b284fbc7fd7c6611ed9a80a2c9bb29a4c7e75",
+      "sha256": "075f146bee6791dd86af8b23bdd43096f0ec69ffd76a0c16ce813b7b79085e0c",
       "source": "Infactum/onec_dtools database_reader.py, 99c0b394f51fbd4225735ab37068c2dae00fdc00; MIT; Rust adaptation with new validation and brace parsing"
+    },
+    {
+      "path": "crates/cf-unwrapper/src/onecd/configuration.rs",
+      "sha256": "6f84b6b2f9dd26932e0e2fb65b93fe485c96557a350cf4e6f109041d44c253eb",
+      "source": "Configuration and extension record assembly, revision checks and JSON CLI for cf-unwrapper."
+    },
+    {
+      "path": "crates/cf-unwrapper/src/onecd/journal.rs",
+      "sha256": "7475cecff24446d648f02440e3885beeb61383dc90ee2a13f04b034900e4c065",
+      "source": "Offline CONFIGSAVE writer and page journal with a generated test fixture."
     }
   ],
   "test_fixtures": [

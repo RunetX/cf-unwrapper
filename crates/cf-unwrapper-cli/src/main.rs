@@ -17,6 +17,20 @@ const HELP: &str = "cf-unwrapper — 1C container and XML format engine\n\n  cf-
 
 fn main() -> ExitCode {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first()
+        .is_some_and(|c| c.starts_with("db-") && c != "db-info")
+    {
+        return match cf_unwrapper::onecd::configuration::command(&a) {
+            Ok(value) => {
+                out!("{value}");
+                ExitCode::SUCCESS
+            }
+            Err(value) => {
+                eprintln!("{value}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let format = if let Some(i) = a.iter().position(|x| x == "--format") {
         if i + 1 >= a.len() || !matches!(a.first().map(String::as_str), Some("export" | "xml-down"))
         {
@@ -79,6 +93,7 @@ fn main() -> ExitCode {
         _ => {
             if a.is_empty() || (a.len() == 1 && matches!(a[0].as_str(), "help" | "--help")) {
                 out!("{HELP}");
+                out!("  db-status|db-extensions|db-diff|db-verify|db-recover <1Cv8.1CD>\n  db-config|db-export <1Cv8.1CD> <main|applied|ext:NAME|applied:NAME> [new.cf|new.cfe]\n  db-import <1Cv8.1CD> <input.cf> <expected-revision>  (experimental, Windows)");
             } else {
                 eprintln!("invalid arguments; use --help");
             }
